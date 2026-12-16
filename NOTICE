@@ -24,5 +24,21 @@ Software dependencies (installed separately, not vendored):
     safetensors / accelerate (Apache-2.0), NumPy (BSD-3-Clause), PyYAML (MIT),
     google-colab-cli (Apache-2.0, optional).
 
+Vendored third-party documentation (Claude Code skills; Markdown only, locally patched; exact
+commits, paths and patches in third_party/skills/manifest.yaml; upstream license files are kept
+next to each copy under third_party/skills/<source>/):
+  - K-Dense-AI/scientific-agent-skills @ 157fc7be ... MIT, Copyright (c) 2025 K-Dense Inc.
+  - Orchestra-Research/AI-research-SKILLs @ 773a5294  MIT, Copyright (c) 2025 Claude AI Research
+                                                       Skills Contributors (pytorch-fsdp2 reference
+                                                       pages derive from PyTorch docs, BSD-3-Clause)
+  - alpharomercoma/mlx-agentic-development @ c07fb719 Apache-2.0, Copyright 2026 Alpha Romer Coma
+                                                       (its NOTICE and ATTRIBUTION.md are kept)
+  - googlecolab/google-colab-cli @ 8ba63ff1 ........ Apache-2.0 (skills/colab-operator)
+  - PicoMLX/mlx-swift-lm-skill @ 26344263 .......... MIT
+
+MCP servers configured in .mcp.json (run or reached at use time, not vendored):
+  - arxiv-mcp-server 0.8.2 (Apache-2.0), Hugging Face MCP, DeepWiki MCP (hosted services under
+    their providers' terms).
+
 Derived artifacts produced with this code (e.g. pruned or fine-tuned weights) are governed by
 the license of the model they were derived from, not by this repository's license.

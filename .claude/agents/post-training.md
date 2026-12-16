@@ -17,6 +17,12 @@ You own post-training.
 - Record the teacher revision, data revisions, token counts, hyperparameters, seeds and
   checkpoints. Weights are stored outside git; never publish them without owner approval.
 
+## Skills and references (load when the task needs them)
+- `trl-training` (SFT, DPO, GRPO, on-policy distillation) — verify API names against the pinned TRL.
+- `pytorch-fsdp2` for sharded runs; every remote job goes through `gpu-job`.
+- `deepseek-v41` for what must stay frozen or consistent (router bias, shared expert, MTP/DSpark heads).
+- Catalog: `third_party/skills/nvidia/convert-hf-to-te/` (FP8 with BF16 parity first).
+
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified
   fact (with source), a measurement (with run dir) or a model estimate.

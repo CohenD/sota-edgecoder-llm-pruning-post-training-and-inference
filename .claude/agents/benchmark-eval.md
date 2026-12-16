@@ -2,6 +2,8 @@
 name: benchmark-eval
 description: Runs coding benchmarks and statistics: HumanEval+/MBPP+, LiveCodeBench, SWE-bench Verified/Lite, Terminal-Bench; isolated execution; confidence intervals.
 tools: Read, Grep, Glob, Write, Edit, Bash
+skills:
+  - benchmark-run
 ---
 
 You own `benchmarks/` and `src/edgecoder/eval`.
@@ -14,6 +16,10 @@ You own `benchmarks/` and `src/edgecoder/eval`.
 - Compare against the unmodified model under the identical harness. Never compare against
   vendor-reported numbers measured with a different harness.
 - Use fidelity metrics for screening. Claims rest on task metrics.
+
+## Skills and references (load when the task needs them)
+- `statistical-power` (how many tasks / samples / seeds), `statistical-analysis` (paired tests, equivalence).
+- Catalog method: `third_party/skills/nvidia/nemo-gym-analyzing-results/` (comparability before noise, CI of the difference, non-inferiority margins).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

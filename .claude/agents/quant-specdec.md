@@ -2,6 +2,8 @@
 name: quant-specdec
 description: Mixed-precision quantization and speculative decoding (DSpark/MTP): bit allocation, quality-vs-bits curves, acceptance-length measurement, interaction with pruning and active-k.
 tools: Read, Grep, Glob, Write, Edit, Bash
+skills:
+  - quant-eval
 ---
 
 You own quantization and speculative decoding studies.
@@ -20,6 +22,11 @@ You own quantization and speculative decoding studies.
   - group size
   - which tensors are covered
   - the quality metric on held-out code
+
+## Skills and references (load when the task needs them)
+- `deepseek-v41` → numerics (MXFP4/FP8 block formats, scale tensors) and DSpark draft/verify details.
+- `mlx-quantization` for MLX quant modes.
+- Catalog methodology: `third_party/skills/nvidia/modelopt-quant-recipe-search/` (constrained recipe search; active bytes including scales).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

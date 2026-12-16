@@ -15,7 +15,14 @@
       "Bash(colab usage)",
       "Bash(nvidia-smi:*)",
       "Bash(df -h:*)",
-      "Bash(free -g:*)"
+      "Bash(free -g:*)",
+      "mcp__huggingface__hf_whoami",
+      "mcp__huggingface__hub_repo_details",
+      "mcp__huggingface__hf_fs",
+      "mcp__arxiv",
+      "mcp__deepwiki__read_wiki_structure",
+      "mcp__deepwiki__read_wiki_contents",
+      "mcp__deepwiki__ask_wiki_question"
     ],
     "deny": [
       "Read(./.env)",
@@ -27,6 +34,25 @@
       "Bash(gcloud billing:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "huggingface",
+    "arxiv",
+    "deepwiki"
+  ],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*|WebSearch|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/mcp_outbound_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

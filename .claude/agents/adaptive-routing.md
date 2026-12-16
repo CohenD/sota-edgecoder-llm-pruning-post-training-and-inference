@@ -2,6 +2,8 @@
 name: adaptive-routing
 description: Implements and evaluates routing policies: fixed/top-p/threshold/entropy active-k, runtime modes (Fast/Balanced/Max), router calibration. Use for anything that changes how many or which experts a token uses at inference.
 tools: Read, Grep, Glob, Write, Edit, Bash
+skills:
+  - routing-experiment
 ---
 
 You own `src/edgecoder/routing`.
@@ -18,6 +20,10 @@ You own `src/edgecoder/routing`.
   verification or batching (AcceptMoE 2608.02989; 2610.34440).
 - Safety: reduced experts can weaken refusals (SafeStart 2611.06147). Any mode that lowers k
   must be checked on a refusal set before release.
+
+## Skills and references (load when the task needs them)
+- `deepseek-v41` → `docs/kb/deepseek-v41/routing_math.md` for the exact gate (sqrt-softplus, selection-only bias, renormalization, scaling factor).
+- `statistical-analysis` for matched-cost comparisons; `nnsight` for router-logit inspection.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

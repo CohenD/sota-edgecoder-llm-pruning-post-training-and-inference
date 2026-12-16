@@ -16,6 +16,10 @@ You own `src/edgecoder/data`.
 - Respect dataset terms: no redistribution of restricted data, and attribution for CC-BY
   sources.
 
+## Skills and references (load when the task needs them)
+- `hf-cli` (read-only) and MCP `huggingface` for dataset cards, licenses and revisions; catalog `third_party/skills/huggingface/huggingface-datasets/` for the Dataset Viewer API.
+- `experimental-design` for calibration / held-out splits and contamination controls.
+
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified
   fact (with source), a measurement (with run dir) or a model estimate.

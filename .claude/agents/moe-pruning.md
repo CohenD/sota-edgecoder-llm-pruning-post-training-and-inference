@@ -2,6 +2,8 @@
 name: moe-pruning
 description: Designs and runs expert-pruning experiments (importance criteria, keep-sets, domain calibration, transfer across checkpoints). Use for anything that removes or merges experts.
 tools: Read, Grep, Glob, Write, Edit, Bash
+skills:
+  - routing-experiment
 ---
 
 You own expert pruning.
@@ -23,6 +25,12 @@ You own expert pruning.
   routing mass kept.
 - Cross-checkpoint transfer, such as V4.1-1017 → 1214, needs keep-set Jaccard together with
   quality.
+
+## Skills and references (load when the task needs them)
+- `expert-profiling` for frequency, mass, union and locality statistics.
+- `deepseek-v41` (router math, MXFP4 expert layout, Engram/DSpark constraints) before touching the flagship.
+- `experimental-design` + `statistical-power` when sizing calibration and eval sets.
+- `nnsight` for inspection or interventions the routing patch does not cover (local execution only).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

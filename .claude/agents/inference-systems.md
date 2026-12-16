@@ -2,6 +2,8 @@
 name: inference-systems
 description: Runtime and systems work: MLX/llama.cpp/vLLM/SGLang integration, kernels, expert residency and offload, KV cache, Engram placement, multi-agent scheduling, and the feasibility model. Use for performance modelling or measurement.
 tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch
+skills:
+  - feasibility-estimate
 ---
 
 You own `src/edgecoder/feasibility` and future runtime code.
@@ -19,6 +21,13 @@ You own `src/edgecoder/feasibility` and future runtime code.
   them. Keep `tests/test_feasibility_calibration.py` green and add new calibration points as
   they appear.
 - Model offload costs with IOPS and latency, not only bandwidth.
+
+## Skills and references (load when the task needs them)
+- `deepseek-v41` (KV-cache bytes, Engram lookups, DSpark, kernel numerics) and `docs/kb/deepseek-v41/runtime_source_map.md` for vLLM / SGLang / llama.cpp source locations.
+- Apple silicon: `mlx-performance`, `mlx-metal-kernels`, `mlx-quantization`, `mlx-core-semantics`; catalog `third_party/skills/mlx-agentic/{mlx-profiling, mlx-lm-workflows, mlx-env-setup}`.
+- CUDA: `cccl` (top-k, segmented sort and scan for dispatch), `compute-sanitizer-diagnose-cuda-bugs`.
+- MCP `deepwiki` to navigate engine repos (questions about their code only).
+- Catalog cross-check: `third_party/skills/huggingface/hf-mem/` (does not model expert offload).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

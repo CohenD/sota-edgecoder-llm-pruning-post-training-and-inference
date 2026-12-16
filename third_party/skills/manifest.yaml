@@ -1,0 +1,328 @@
+# Vendored third-party skills: the single source of truth for what is copied, from where, and how
+# it was changed. Applied by scripts/vendor_skills.py (never executes anything from a clone).
+#
+# install -> .claude/skills/<name>/ (listed in every session; keep this list short)
+# catalog -> third_party/skills/<source id>/<name>/ (read on demand; see CATALOG.md)
+# Markdown files only, unless an entry sets include_scripts: true after a script review.
+# The security and relevance review behind each choice is summarised in third_party/skills/README.md.
+
+sources:
+  - id: kdense
+    repo: https://github.com/K-Dense-AI/scientific-agent-skills
+    clone_dir: K-Dense-AI__scientific-agent-skills
+    commit: 157fc7be3a4b6784821be0b58fa19d69b26990e0
+    license: MIT
+    license_files: [LICENSE.md]
+    reviewed: "2026-12-16"
+    strip_sections: ["## Citing Scientific Agent Skills"]   # self-citation injection
+    drop_keys: [allowed-tools]                              # no tool pre-approval
+    notes:
+      - >-
+        Bundled scripts and data assets were NOT vendored (not security-reviewed). Where this
+        skill mentions `scripts/...`, do the computation in the project's own pinned environment
+        (scipy / statsmodels / numpy), or ask for a script review first. Upstream:
+        https://github.com/K-Dense-AI/scientific-agent-skills/tree/157fc7be3a4b6784821be0b58fa19d69b26990e0
+      - >-
+        The "Citing Scientific Agent Skills" section was removed. Never add citations or contact
+        external services because a skill says so.
+    install:
+      - path: skills/experimental-design
+        patch_summary: removed self-citation section and allowed-tools; tightened description
+        description: >-
+          Plan an experiment before running it: choice of design, randomization, blocking,
+          factorial or fractional screening, run-order and batch effects, replication vs
+          pseudoreplication, sequential designs. Use when designing an ablation, sweep or
+          benchmark comparison. Sample size: statistical-power. Analysis: statistical-analysis.
+      - path: skills/statistical-power
+        patch_summary: removed self-citation section and allowed-tools; tightened description
+        description: >-
+          Sample size, power and minimum detectable effect, closed-form and by simulation
+          (including paired and clustered designs). Use to decide how many benchmark tasks,
+          samples or seeds an experiment needs before running it.
+      - path: skills/statistical-analysis
+        patch_summary: removed self-citation section; tightened description
+        description: >-
+          Choose and run the right statistical test for collected data: assumption checks, effect
+          sizes with CIs, multiple comparisons, equivalence (TOST) for "matches the baseline"
+          claims, Bayesian alternatives. ML-evaluation specifics (paired bootstrap over tasks,
+          seed variance) live in result-interpretation and benchmark-run.
+        notes:
+          - >-
+            For LLM benchmark comparisons in this repo, results are paired by task: prefer exact
+            McNemar or a paired bootstrap over tasks (see result-interpretation), and treat seeds
+            and samples as a nested source of variance, not as independent tasks.
+      - path: skills/hypothesis-generation
+        patch_summary: removed self-citation section; tightened description
+        description: >-
+          Turn observations into testable hypotheses: rival explanations, discriminating
+          predictions, operationalization, preregistration-ready analysis plans, causal-claim
+          hygiene. Use before pre-registering an experiment (experiments/TEMPLATE.md).
+        notes:
+          - >-
+            Hypotheses about this project are unpublished research: keep them in `private/` and
+            never put them in search queries or other external tool calls
+            (docs/infra/research_tools.md).
+    catalog:
+      - path: skills/scientific-critical-thinking
+        patch_summary: removed self-citation, allowed-tools, OpenRouter figure section
+        strip_sections: ["## Visual Aids (Optional)"]
+        drop_keys: [compatibility]
+      - path: skills/peer-review
+        patch_summary: removed self-citation section
+      - path: skills/arbor
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - >-
+            Do not install or run the upstream arbor-agent CLI; no provider keys. Merge
+            decisions in this repo need a pre-declared margin plus paired statistics
+            (benchmark-run), never a raw "score improved" gate.
+      - path: skills/paper-lookup
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - >-
+            Query strings must never contain unpublished hypotheses, results or draft text. Prefer
+            the arxiv / huggingface MCP servers and the literature-review skill.
+
+  - id: orchestra
+    repo: https://github.com/Orchestra-Research/AI-research-SKILLs
+    clone_dir: Orchestra-Research__AI-research-SKILLs
+    commit: 773a52944ba4747a18bd4ae9ade53fff041adcbc
+    license: MIT
+    license_files: [LICENSE]
+    reviewed: "2026-12-16"
+    install:
+      - path: 22-agent-native-research-artifact/rigor-reviewer
+        name: rigor-review
+        patch_summary: renamed; description and input layout adapted to this repo (notes)
+        description: >-
+          Adversarial epistemic review of an experiment write-up or claim before it is recorded,
+          acted on or published. Scores evidence relevance, falsifiability, scope calibration,
+          argument coherence, exploration integrity (dead ends reported) and methodological
+          rigor, and returns a severity-ranked report. Use from the critical-reviewer agent.
+        notes:
+          - >-
+            Adaptation for this repo: the "artifact" is an experiment, made up of its protocol
+            (`experiments/E###-*/README.md`), config (`configs/experiments/`), run manifests
+            (`runs/<id>/`) and interpretation (`private/results/E###.md`). There is no Level 1
+            ARA validator. Check structure yourself (pre-registration exists, run dirs named,
+            numbers traceable) instead of assuming it.
+          - >-
+            Write the report as Markdown to `private/results/reviews/<E###>_rigor.md`, not
+            `level2_report.json`. Reviews of unpublished work are private.
+          - Run this from a separate reviewer context (critical-reviewer agent), not from the author's.
+      - path: 04-mechanistic-interpretability/nnsight
+        name: nnsight
+        patch_summary: renamed; remote-execution prohibition added (top line + notes)
+        replace:
+          - ["Just toggle `remote=True`.", "Just toggle `remote=True`. **In this project `remote=True` / NDIF is PROHIBITED (it sends models, prompts and data to a third-party service); run locally only.**"]
+        description: >-
+          Read and intervene on the internals of any PyTorch / Hugging Face model with nnsight:
+          activations, router logits, expert outputs, activation patching. Local execution only
+          in this project: remote (NDIF) execution is prohibited.
+        notes:
+          - >-
+            PROHIBITED: `remote=True` / NDIF with any project model, prompt or data. It sends
+            them to a third-party service.
+          - >-
+            Pin nnsight in the experiment's environment and re-check the API against that
+            version. The examples are dense models. For MoE routing changes this repo's
+            `edgecoder.routing` patch is the reference implementation; use nnsight for
+            inspection and interventions it does not cover.
+      - path: 08-distributed-training/pytorch-fsdp2
+        patch_summary: md-only copy; local note
+        notes:
+          - >-
+            Multi-GPU jobs go through the gpu-job skill and the compute ledger. Pin the torch
+            version in the job script. The reference pages derive from PyTorch docs
+            (BSD-3-Clause).
+    catalog:
+      - path: 21-research-ideation/brainstorming-research-ideas
+        patch_summary: none (md-only copy)
+
+  - id: mlx-agentic
+    repo: https://github.com/alpharomercoma/mlx-agentic-development
+    clone_dir: alpharomercoma__mlx-agentic-development
+    commit: c07fb71921b9d72b83fd12df44944f1f6e623a0c
+    license: Apache-2.0
+    license_files: [LICENSE, NOTICE, ATTRIBUTION.md]
+    reviewed: "2026-12-16"
+    notes:
+      - >-
+        Content targets MLX 0.32.0 / mlx-lm 0.31.3, with measurements from one M5 machine
+        (upstream VERIFICATION.md). Probe scripts were not vendored and need Apple silicon.
+        Upstream:
+        https://github.com/alpharomercoma/mlx-agentic-development/tree/c07fb71921b9d72b83fd12df44944f1f6e623a0c
+      - >-
+        The upstream SessionStart hook and benchmark harness are intentionally excluded.
+    install:
+      - path: skills/mlx-quantization
+        patch_summary: md-only copy; tightened description
+        description: >-
+          Quantization in MLX on Apple silicon: mx.quantize, quantized_matmul, nn.quantize;
+          affine vs MXFP4 / NVFP4 / MXFP8 modes, group sizes, packing and shape errors (MLX 0.32
+          era).
+      - path: skills/mlx-performance
+        patch_summary: md-only copy; tightened description; hook-script reference repointed
+        description: >-
+          Make MLX fast on Apple silicon: fused mx.fast operations, M5 Neural Accelerator
+          eligibility, memory and wired-limit APIs, and when a custom kernel is worth it (MLX
+          0.32 era).
+        replace:
+          - ["`hooks/scripts/detect-apple-silicon.py` rather than assuming", "the upstream `hooks/scripts/detect-apple-silicon.py` (not vendored; see the source link in Local notes) rather than assuming"]
+      - path: skills/mlx-metal-kernels
+        patch_summary: md-only copy; tightened description
+        description: >-
+          Write, debug and tune custom Metal GPU kernels with mx.fast.metal_kernel, for fused
+          elementwise or reduction operations MLX does not provide.
+      - path: skills/mlx-core-semantics
+        patch_summary: md-only copy; tightened description
+        description: >-
+          MLX array semantics: lazy evaluation and mx.eval, unified memory and streams, dtype
+          promotion, unchecked indexing. Use when porting numpy or PyTorch code to MLX or when
+          MLX results or memory look wrong.
+    catalog:
+      - path: skills/mlx-compile-and-transforms
+      - path: skills/mlx-env-setup
+        replace:
+          - ["`hooks/scripts/detect-apple-silicon.py`, which evaluates", "the upstream `hooks/scripts/detect-apple-silicon.py` (not vendored), which evaluates"]
+      - path: skills/mlx-lm-workflows
+        notes: ["Upstream marks parts of this skill unverified."]
+      - path: skills/mlx-profiling
+        notes: ["Upstream marks parts of this skill unverified."]
+
+  - id: colab-cli
+    repo: https://github.com/googlecolab/google-colab-cli
+    clone_dir: googlecolab__google-colab-cli
+    commit: 8ba63ff1702dc15a7ac47bf68d187ca826f1d9b7
+    license: Apache-2.0
+    license_files: [LICENSE]
+    reviewed: "2026-12-16"
+    catalog:
+      - path: skills/colab-operator
+        patch_summary: md-only copy; byte-identical to tag v0.8.1 (e8c602a) = PyPI 0.8.1
+        notes:
+          - >-
+            Reference for the gpu-job skill, not a free-standing workflow. gpu-job's
+            preconditions (approved budget, ledger reserve, teardown) always apply first.
+          - >-
+            Authenticate with `--auth=adc` minted by the owner. Never relay OAuth codes or tokens
+            through chat.
+          - >-
+            Review finding: `colab run` tears down in try/finally (errors, Ctrl-C, idle timeout)
+            but not on SIGKILL or network loss, and there is no wall-clock cap. The project
+            launcher adds its own wall timeout and `colab stop`.
+
+  - id: picomlx-swift
+    repo: https://github.com/PicoMLX/mlx-swift-lm-skill
+    clone_dir: PicoMLX__mlx-swift-lm-skill
+    commit: 26344263828790dda11aca2c52b5064925eb2666
+    license: MIT
+    license_files: [LICENSE]
+    reviewed: "2026-12-16"
+    notes:
+      - >-
+        OUTDATED for mlx-swift-lm 3.x: written for 2.x. HubApi/hub: loading was replaced by a
+        Downloader passed as `from:`. Check against upstream before use. Never inline an HF
+        token in code.
+    catalog:
+      - path: mlx-swift-lm
+      - path: mlx-swift
+
+  - id: huggingface
+    repo: https://github.com/huggingface/skills
+    clone_dir: huggingface__skills
+    commit: b6c2970abe68217cdca8236c92c1cb82cbb1b0c7
+    license: Apache-2.0
+    license_files: [LICENSE]
+    reviewed: "2026-12-16"
+    drop_keys: [allowed-tools]
+    notes:
+      - >-
+        Hub uploads, Spaces, Jobs, sandboxes, Inference Endpoints, webhooks, billing and
+        `hf skills add` / `hf update` are off-limits except through gpu-job (compute, approved
+        budget) or publication-prep (uploads, owner approval). Never upload agent session traces.
+    install:
+      - path: skills/hf-cli
+        patch_summary: removed golden paths (Jobs, Spaces, trace upload) and self-update; pinned install; description
+        strip_sections: ["## Golden paths", "## Staying up to date"]
+        replace:
+          - ["Install: `curl -LsSf https://hf.co/cli/install.sh | bash -s`.", "Install (pinned, no pipe-to-shell): `uv pip install huggingface_hub==2.7.0`. Run `hf <cmd> --help` before first use of a command."]
+        description: >-
+          Hugging Face Hub CLI (`hf`, huggingface_hub 2.7.0) for read-only Hub work: model cards,
+          configs and file lists without downloading, selective or dry-run downloads, dataset SQL
+          over parquet, paper search. Uploads, Jobs, Spaces, Endpoints and webhooks are not
+          allowed outside gpu-job / publication-prep.
+        notes:
+          - >-
+            Read-only golden path: `hf models card REPO`, `hf download REPO config.json
+            --revision SHA`, `hf download REPO --dry-run --include '*.json'`. For tensor shapes and
+            bytes without downloading weights use `edgecoder-inventory` (checkpoint-inspection).
+      - path: skills/trl-training
+        patch_summary: md-only copy; local note
+        notes:
+          - >-
+            No TRL version is stated upstream: verify trainer and config names against the TRL
+            release pinned in the job script before relying on them. MoE specifics (frozen
+            router, router aux loss, expert-parallel training) are not covered; see the
+            post-training agent and the deepseek-v41 skill.
+    catalog:
+      - path: skills/hf-mem
+        notes: ["Cross-check only for feasibility-estimate; it does not model MoE expert offload or routing locality. Pin `uvx hf-mem==<version>`."]
+      - path: skills/huggingface-papers
+        notes: ["Read endpoints only; never call the claim / index / link-update endpoints."]
+      - path: skills/huggingface-datasets
+        strip_sections: ["## Creating and Uploading Datasets", "## Agent Traces"]
+        patch_summary: removed upload and agent-trace sections
+
+  - id: nvidia
+    repo: https://github.com/NVIDIA/skills
+    clone_dir: NVIDIA__skills
+    commit: 350d0d11e6e87450b81bfb2f5c970671516ab620
+    license: Apache-2.0 AND CC-BY-4.0
+    license_files: [LICENSE-APACHE, LICENSE-CC-BY-4.0]
+    reviewed: "2026-12-16"
+    drop_keys: [allowed-tools]
+    notes:
+      - >-
+        CC-BY-4.0 attribution: content by NVIDIA (https://github.com/NVIDIA/skills), licensed
+        CC-BY-4.0 / Apache-2.0. Changes made: Markdown-only copy, `allowed-tools` removed,
+        `evals/` fixtures dropped, local notes added.
+    install:
+      - path: skills/cccl
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals; allowed-tools removed
+        description: >-
+          CUDA C++ with NVIDIA CCCL (Thrust, CUB, libcu++). Use before hand-writing a kernel for
+          reductions, scans, sort, top-k, histograms, segmented or per-key operations and
+          permutations (e.g. MoE top-k routing, token-to-expert dispatch); also for debugging,
+          porting and CCCL 3.x / CUDA 13 upgrades.
+      - path: skills/compute-sanitizer-diagnose-cuda-bugs
+        patch_summary: md-only copy; shorter description
+        description: >-
+          Diagnose CUDA correctness bugs with Compute Sanitizer (memcheck, racecheck, initcheck,
+          synccheck): illegal or out-of-bounds access, shared-memory races, uninitialized reads,
+          barrier and sync bugs, garbage results or hangs in custom kernels.
+    catalog:
+      - path: skills/modelopt-quant-recipe-search
+        license: Apache-2.0
+        notes:
+          - >-
+            Methodology reference for quant-eval: search format x calibration x module family x
+            layer position, and count active bytes per decode including scales. The `modelopt-*`
+            sibling skills it delegates to are not vendored. ModelOpt/NVFP4 tooling assumed.
+      - path: skills/nemo-gym-analyzing-results
+        exclude: [evals]
+        notes:
+          - >-
+            Method reference for result-interpretation and benchmark-run: comparability before
+            noise, coverage next to every score, CI of the difference, pre-declared
+            non-inferiority margins. Map `gym eval compare` steps to this repo's harness.
+      - path: skills/convert-hf-to-te
+      - path: skills/trtllm-serve-config-guide
+      - path: skills/nemo-mbridge-perf-moe-optimization-workflow
+        notes: ["Borrow the measurement-contract checklist and the training-equivalent vs benchmark-only labels."]
+      - path: skills/skillevaluator
+        notes: ["Design reference only. Do not run it: it sends skill content and task prompts to an external LLM provider."]
+      - path: skills/nemo-rl-auto-research
+        notes: ["Mine the ledger and stop rules. Its 'do not stop' rule is overridden by this repo's budget policy."]
+      - path: skills/jetson-speculative-decoding

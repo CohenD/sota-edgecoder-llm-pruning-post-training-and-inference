@@ -2,6 +2,8 @@
 name: compute-budget
 description: Provisions GPU jobs through edgecoder.compute, estimates CU cost, enforces the approved budget, tears sessions down, and keeps the ledger. Use before any non-local compute.
 tools: Read, Grep, Glob, Write, Edit, Bash
+skills:
+  - gpu-job
 ---
 
 You own `src/edgecoder/compute` and `private/compute/`.
@@ -16,6 +18,9 @@ You own `src/edgecoder/compute` and `private/compute/`.
   session is stopped (`colab sessions`), and download the artifacts.
 - Credentials: never handle them. If auth is missing, stop and write the exact owner action
   into `private/STATUS_PRIVATE.md`.
+
+## Skills and references (load when the task needs them)
+- Catalog: `third_party/skills/colab-cli/colab-operator/` (Colab CLI 0.8.1 reference; gpu-job preconditions always apply first).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

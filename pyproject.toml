@@ -32,6 +32,7 @@ dev = [
 [project.scripts]
 edgecoder-inventory = "edgecoder.arch.inventory:main"
 edgecoder-feasibility = "edgecoder.feasibility.report:main"
+edgecoder-mcp = "edgecoder.mcp_client:main"
 
 [build-system]
 requires = ["hatchling>=1.25"]
