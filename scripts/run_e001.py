@@ -52,6 +52,29 @@ def domain_slices(counts: dict[str, int]) -> dict[str, slice]:
     return out
 
 
+def criterion_name(crit: str) -> str:
+    return crit if ":" not in crit else crit.rsplit(":", 1)[1]
+
+
+def load_criterion(crit: str):
+    """Keep-set criterion from a file: ``file:<path.py>:<function>``.
+
+    The function receives (records, seq_len, n_experts, keep, protect, params), where records maps
+    layer -> {"indices", "weights", "active"} over the calibration tokens of one source and protect
+    is a [layers, n_experts] bool array or None, and returns {layer: bool mask [n_experts]} with
+    exactly ``keep`` True entries per layer.
+    """
+    import importlib.util
+
+    kind, path, fn = crit.split(":", 2)
+    if kind != "file":
+        raise ValueError(f"unknown criterion {crit!r}")
+    spec = importlib.util.spec_from_file_location("criterion_plugin", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, fn)
+
+
 def layer_records(ctl, tag):
     return {li: r.cat() for li, r in sorted(ctl.all_records[tag].items())}
 
@@ -198,23 +221,35 @@ def main():
     if "C" in a.stages:
         t0 = time.time()
         pc = cfg["pruning"]
-        score = mass if pc["criterion"] == "mass" else freq
+        criteria = pc.get("criteria") or [pc["criterion"]]
         pvariants = {}
         for src_name, src_doms in pc["calib_sources"].items():
-            agg = sum(score[d] for d in src_doms)
             # optionally protect experts routed at the window's first (attention-sink) position in at least
             # `protect_first_token` (fraction) of the calibration windows of this source
             thr = pc.get("protect_first_token")
             n_win = sum(cfg["domains"][d]["calib"] for d in src_doms)
             prot = (sum(first[d] for d in src_doms) / n_win >= thr) if thr else None
-            for frac in pc["keep_fractions"]:
-                keep = round(E * frac)
-                if prot is None:
-                    masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
-                else:
-                    masks = {li: rs.protected_prune_mask(agg[li], keep, prot[li]) for li in range(agg.shape[0])}
-                tag = "_sinkprot" if prot is not None else ""
-                pvariants[f"prune_{src_name}_keep{frac}{tag}"] = (NativeTopK(), masks)
+            tag = "_sinkprot" if prot is not None else ""
+            for crit in criteria:
+                ctag = "" if len(criteria) == 1 else f"_{criterion_name(crit)}"
+                for frac in pc["keep_fractions"]:
+                    keep = round(E * frac)
+                    if crit in ("mass", "freq"):
+                        score = mass if crit == "mass" else freq
+                        agg = sum(score[d] for d in src_doms)
+                        if prot is None:
+                            masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
+                        else:
+                            masks = {li: rs.protected_prune_mask(agg[li], keep, prot[li])
+                                     for li in range(agg.shape[0])}
+                    else:
+                        if "A" not in a.stages:
+                            raise SystemExit("plugin criteria need stage A routing records in the same run")
+                        rows = [tok_rows(cs[d]) for d in src_doms]
+                        src_recs = {li: {f: torch.cat([r[f][x] for x in rows]) for f in ("indices", "weights", "active")}
+                                    for li, r in recA.items()}
+                        masks = load_criterion(crit)(src_recs, L, E, keep, prot, pc.get("criterion_params", {}))
+                    pvariants[f"prune_{src_name}_keep{frac}{tag}{ctag}"] = (NativeTopK(), masks)
         hs = streamed_pass(sm, ctl, eval_ids, pvariants, cfg["chunk_size"])
         for name in pvariants:
             evaluate("C", name, hs[name], layer_records(ctl, name))
