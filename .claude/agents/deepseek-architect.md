@@ -40,6 +40,7 @@ sources, not memory:
 ## Skills and references (load when the task needs them)
 - `checkpoint-inspection` (header-only inventories), `feasibility-estimate` (bytes → speed).
 - `hf-cli` (read-only) and MCP `huggingface` / `deepwiki` (questions about public code only).
+- `model-architectures` to compare V4.1 against other families (router families table).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

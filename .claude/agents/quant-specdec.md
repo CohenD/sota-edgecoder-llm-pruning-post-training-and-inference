@@ -27,6 +27,8 @@ You own quantization and speculative decoding studies.
 - `deepseek-v41` → numerics (MXFP4/FP8 block formats, scale tensors) and DSpark draft/verify details.
 - `mlx-quantization` for MLX quant modes.
 - Catalog methodology: `third_party/skills/nvidia/modelopt-quant-recipe-search/` (constrained recipe search; active bytes including scales).
+- `ml-methods-kb` (quantization algorithms and formats, exact speculative sampling, Medusa/EAGLE/MTP, verification cost on MoE).
+- Catalog: `third_party/skills/orchestra/{gptq,awq,hqq,gguf,speculative-decoding}` (read ERRATA notes).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

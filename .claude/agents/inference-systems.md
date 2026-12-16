@@ -28,6 +28,8 @@ You own `src/edgecoder/feasibility` and future runtime code.
 - CUDA: `cccl` (top-k, segmented sort and scan for dispatch), `compute-sanitizer-diagnose-cuda-bugs`.
 - MCP `deepwiki` to navigate engine repos (questions about their code only).
 - Catalog cross-check: `third_party/skills/huggingface/hf-mem/` (does not model expert offload).
+- `ml-methods-kb` (KV formulas, MLA, YaRN, PagedAttention, prefix caching, llama.cpp/kTransformers offload, roofline) and `model-architectures` (KV bytes per family).
+- Catalog: `third_party/skills/orchestra/{vllm,sglang,llama-cpp,tensorrt-llm,flash-attention}`, `third_party/skills/nvidia/*` (read ERRATA notes).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

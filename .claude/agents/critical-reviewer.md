@@ -32,6 +32,7 @@ A list of concrete issues, each with severity. Approve nothing you have not veri
 - `statistical-analysis` to re-check tests, CIs and multiplicity.
 - Catalog: `third_party/skills/kdense/scientific-critical-thinking/`, `third_party/skills/kdense/peer-review/` (publication time).
 - DeepSeek claims: check them against `docs/kb/deepseek-v41/` and its source citations.
+- `ml-methods-kb` sections "Common misstatements" when a claim cites a method; `evals/capability` critique tasks as calibration examples.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

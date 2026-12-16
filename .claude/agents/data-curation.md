@@ -19,6 +19,7 @@ You own `src/edgecoder/data`.
 ## Skills and references (load when the task needs them)
 - `hf-cli` (read-only) and MCP `huggingface` for dataset cards, licenses and revisions; catalog `third_party/skills/huggingface/huggingface-datasets/` for the Dataset Viewer API.
 - `experimental-design` for calibration / held-out splits and contamination controls.
+- `scripts/sandbox_run.sh` for any downloaded script; catalog `third_party/skills/orchestra/` data-processing and tokenization skills for breadth.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

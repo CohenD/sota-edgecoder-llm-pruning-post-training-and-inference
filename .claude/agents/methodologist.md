@@ -35,6 +35,7 @@ It must state:
   nested).
 - Catalog: `third_party/skills/nvidia/nemo-gym-analyzing-results/` (non-inferiority margins),
   `third_party/skills/orchestra/brainstorming-research-ideas/`.
+- `ml-methods-kb` and `model-architectures` when a design depends on method or architecture details.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

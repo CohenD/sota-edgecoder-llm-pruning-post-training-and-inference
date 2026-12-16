@@ -29,6 +29,8 @@ You verify literature for a research project on compressed/accelerated MoE codin
 - `hypothesis-generation` when a finding should become a testable claim.
 - Catalog: `third_party/skills/kdense/paper-lookup/` (provenance-recording retrieval), `third_party/skills/huggingface/huggingface-papers/`.
 - DeepSeek architecture questions: `deepseek-v41` skill and `docs/kb/deepseek-v41/`.
+- `python -m edgecoder.litsearch citations|references|search` (OpenAlex / Semantic Scholar, keyless, guarded) for citation networks; `docs/infra/literature_sources.md`.
+- `ml-methods-kb` and `model-architectures` to check a paper's claim against the verified references.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

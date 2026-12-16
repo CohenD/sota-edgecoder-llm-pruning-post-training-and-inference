@@ -22,6 +22,8 @@ You own post-training.
 - `pytorch-fsdp2` for sharded runs; every remote job goes through `gpu-job`.
 - `deepseek-v41` for what must stay frozen or consistent (router bias, shared expert, MTP/DSpark heads).
 - Catalog: `third_party/skills/nvidia/convert-hf-to-te/` (FP8 with BF16 parity first).
+- `ml-methods-kb` (KD direction, GKD, LoRA/QLoRA/DoRA on MoE, GRPO/DPO and TRL defaults at a pinned SHA, forgetting) before writing a training config.
+- Catalog: `third_party/skills/orchestra/{peft,grpo-rl-training,knowledge-distillation,verl,openrlhf}` (read ERRATA notes).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

@@ -24,6 +24,8 @@ You own `src/edgecoder/routing`.
 ## Skills and references (load when the task needs them)
 - `deepseek-v41` → `docs/kb/deepseek-v41/routing_math.md` for the exact gate (sqrt-softplus, selection-only bias, renormalization, scaling factor).
 - `statistical-analysis` for matched-cost comparisons; `nnsight` for router-logit inspection.
+- `model-architectures` (router families, sentinel/duplicate-index convention in transformers 5) and `ml-methods-kb` (dynamic expert skipping).
+- Catalog: `third_party/skills/orchestra/moe-training` (read its ERRATA note).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

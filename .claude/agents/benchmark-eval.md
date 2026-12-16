@@ -20,6 +20,7 @@ You own `benchmarks/` and `src/edgecoder/eval`.
 ## Skills and references (load when the task needs them)
 - `statistical-power` (how many tasks / samples / seeds), `statistical-analysis` (paired tests, equivalence).
 - Catalog method: `third_party/skills/nvidia/nemo-gym-analyzing-results/` (comparability before noise, CI of the difference, non-inferiority margins).
+- `scripts/sandbox_run.sh` for every generated solution (no network, no private/ view).
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified

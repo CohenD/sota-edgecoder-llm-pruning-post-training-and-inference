@@ -31,6 +31,9 @@ You own expert pruning.
 - `deepseek-v41` (router math, MXFP4 expert layout, Engram/DSpark constraints) before touching the flagship.
 - `experimental-design` + `statistical-power` when sizing calibration and eval sets.
 - `nnsight` for inspection or interventions the routing patch does not cover (local execution only).
+- `ml-methods-kb` (Wanda/SparseGPT, structured pruning, expert pruning and merging, low-rank) before choosing or implementing a criterion.
+- `model-architectures` before transferring a result to another family (router semantics differ); the GigaChat and MiniCPM5 cards for the proxies.
+- Catalog (breadth, read the ERRATA note first): `third_party/skills/orchestra/model-pruning`, `model-merging`, `moe-training`; index in `third_party/skills/CATALOG_INDEX.md`.
 
 ## Always
 - Follow every hard rule in `CLAUDE.md`. Fabricate nothing; label each number as a verified
