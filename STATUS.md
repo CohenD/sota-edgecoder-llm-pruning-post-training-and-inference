@@ -33,7 +33,7 @@ privately (see CLAUDE.md)._
   16 tasks with verified keys, deterministic grader (v1.1, deviation logged). Stage-1 pilot run;
   results private. **Capability assessment** (`evals/capability/`): 26 public tasks (derivation,
   wrong assumptions, calculations, implement-from-paper with hidden tests, debugging, statistics,
-  critique) plus private design tasks; not yet run.
+  critique) plus private design tasks; stage 2 run (results private).
 - **Knowledge base** (`docs/kb/`): DeepSeek-V4.1 KB 1.1.0 (15 files, independently verified:
   448 claims checked, 9 corrected); architecture cards for 14 other MoE/hybrid families plus
   alternatives; method references for compression, training and inference. Index skills `deepseek-v41`,
@@ -50,21 +50,19 @@ privately (see CLAUDE.md)._
   builds with it.
 
 ## In progress
-- Stage 2 of the capability assessment.
-- E001c rerun on the CPU proxy (log `runs/logs/e001c.log`, run dir `runs/E001c/20261216T113503`).
+- E001b rerun on the CPU proxy (log `runs/logs/e001b.log`).
 
 ## Research experiments (CPU proxy, 0 CU; results kept private)
 - **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
   (`experiments/E001-topk-elasticity/`).
-- **E001b:** adaptive policies under drop semantics (stopped partway; rerun pending).
-- **E001c:** keep-sets that protect attention-sink experts (running).
+- **E001b:** adaptive policies under drop semantics (rerun in progress).
+- **E001c:** keep-sets that protect attention-sink experts (done: `runs/E001c/20261216T113503`).
 - **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
   (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
   (`src/edgecoder/runtime/mtp.py`).
 
 ## Next
-0. Run stage 2 of the capability assessment once the compression references are published;
-   act on its decision rule, then stop infrastructure work.
+0. Infrastructure work is closed (capability assessment run; decision rule applied).
 1. Finish the E001 analysis. Decide which flagship-relevant quantities need GPU measurement.
 2. First GPU experiment on a single-GPU MoE proxy, with task metrics, once the owner approves a
    budget.
