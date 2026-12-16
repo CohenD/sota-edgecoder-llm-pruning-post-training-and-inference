@@ -49,3 +49,8 @@ python scripts/skill_eval.py --tasks evals/capability/tasks.yaml prompt --arm on
 # give the prompt verbatim to a fresh subagent; save its JSON reply
 python scripts/skill_eval.py --tasks evals/capability/tasks.yaml grade --answers on_demand:0:od.json --out private/results/capability/summary.md
 ```
+
+## Deviations
+- **2026-12-16, stage 2 run 1:** the `injected` arm was not run. With every expected skill and
+  its KB files inlined, the prompt was ~785 KB (~200k tokens), and stage 1 showed no difference
+  between `on_demand` and `injected`. Stage 2 compares `closed` and `on_demand` only.

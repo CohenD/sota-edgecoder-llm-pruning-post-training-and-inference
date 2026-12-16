@@ -36,7 +36,7 @@ privately (see CLAUDE.md)._
   critique) plus private design tasks; not yet run.
 - **Knowledge base** (`docs/kb/`): DeepSeek-V4.1 KB 1.1.0 (15 files, independently verified:
   448 claims checked, 9 corrected); architecture cards for 14 other MoE/hybrid families plus
-  alternatives; method references for training and inference. Index skills `deepseek-v41`,
+  alternatives; method references for compression, training and inference. Index skills `deepseek-v41`,
   `model-architectures`, `ml-methods-kb`. Coverage map: `docs/research/competency_matrix.md`.
 - **Literature search** without keys: `python -m edgecoder.litsearch` (OpenAlex, Semantic
   Scholar), behind the outbound guard (`docs/infra/literature_sources.md`).
@@ -50,7 +50,7 @@ privately (see CLAUDE.md)._
   builds with it.
 
 ## In progress
-- Compression method references (`docs/kb/methods/compression/`).
+- Stage 2 of the capability assessment.
 - E001c rerun on the CPU proxy (log `runs/logs/e001c.log`, run dir `runs/E001c/20261216T113503`).
 
 ## Research experiments (CPU proxy, 0 CU; results kept private)

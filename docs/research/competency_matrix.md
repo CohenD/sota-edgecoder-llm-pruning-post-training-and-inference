@@ -3,8 +3,6 @@
 Which skill, reference and agent covers each discipline a frontier MoE-efficiency lab needs,
 where the authoritative sources are, what is still missing, and how coverage is validated.
 Snapshot 2026-12-16. Evaluation results are private; this page only says whether a check exists.
-The `docs/kb/methods/compression/` references are being written; until a file exists, the
-`ml-methods-kb` skill says so rather than answering from memory.
 
 **Layers.**
 - **Installed skills** (`.claude/skills/`): listed in every session, so they are kept few.
