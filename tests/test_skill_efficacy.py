@@ -89,3 +89,12 @@ def test_capability_unit_tests_and_rubric():
     assert (ok, total) == (1, 2)
     sel = skill_selection([tasks["R1"]], [{"id": "R1", "skills_read": ["deepseek-v41", "hf-cli"]}])
     assert sel["tasks_routed"] == 1.0 and sel["precision"] == 0.5
+
+
+def test_parse_answers_object_form():
+    from edgecoder.eval.skill_efficacy import parse_answers
+
+    raw = '{"skills_read": ["a"], "answers": [{"id": "D1", "answer": "x"}]}'
+    out = parse_answers(raw)
+    assert out == [{"id": "D1", "answer": "x", "skills_read": ["a"]}]
+    assert parse_answers('here: [{"id": "D1"}] done')[0]["id"] == "D1"

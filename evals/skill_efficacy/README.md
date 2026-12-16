@@ -66,3 +66,10 @@ python scripts/skill_eval.py grade --answers closed:0:$S/closed_r0.json on_deman
 ```
 
 Results are kept in `private/results/skill_eval/` like every other experiment result.
+
+## Deviations
+- **2026-12-16, after the stage-1 pilot (grader v1 → v1.1).** Two false negatives were found by
+  reading every failed item: (1) the `abstain` markers missed correct refusals phrased "cannot
+  answer", "may not exist", "won't guess"; (2) D2's keyword alternatives missed "only for top-k
+  selection ... unbiased scores". Markers and alternatives were added. The change applies to all
+  arms equally. Raw v1 scores are kept beside the corrected ones.

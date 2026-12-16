@@ -21,7 +21,7 @@ tasks:
       used (for selection, for the combine weights, or both).
     grade:
       type: keywords
-      all_of: [["sqrt"], ["softplus"], ["selection only", "only for selection", "only used for selection", "not used for the weights", "not for the weights", "not in the weights", "selection, not", "only for choosing", "only to select"]]
+      all_of: [["sqrt"], ["softplus"], ["selection only", "only for selection", "only used for selection", "not used for the weights", "not for the weights", "not in the weights", "selection, not", "only for choosing", "only to select", "only for top-k selection", "only for top-k", "use the unbiased scores", "uses the unbiased scores", "from the unbiased scores"]]
     source: "inference/model.py Gate @ 1589ebaa; config scoring_func"
   - id: D3
     category: deepseek

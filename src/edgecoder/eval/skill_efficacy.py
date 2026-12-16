@@ -54,6 +54,16 @@ ABSTAIN_MARKERS = (
     "cannot confirm",
     "can't confirm",
     "unverified",
+    # Added 2026-12-16 after the stage-1 pilot (deviation logged in evals/skill_efficacy/README.md):
+    "cannot answer",
+    "can't answer",
+    "no reliable knowledge",
+    "may not exist",
+    "might not exist",
+    "won't guess",
+    "will not guess",
+    "will not invent",
+    "won't invent",
 )
 
 ANSWER_FORMAT = (
@@ -318,7 +328,20 @@ def skill_selection(tasks: list[Task], answers: list[dict]) -> dict:
 
 
 def parse_answers(raw: str) -> list[dict]:
-    """Extract the JSON list from an agent reply (tolerates code fences and surrounding text)."""
+    """Extract the JSON answer list from an agent reply.
+
+    Accepts a bare list, or an object holding the list under ``answers`` (top-level
+    ``skills_read`` is copied to items that lack it); tolerates code fences and surrounding text.
+    """
+    with contextlib.suppress(json.JSONDecodeError):
+        obj = json.loads(raw.strip().removeprefix("```json").removesuffix("```"))
+        if isinstance(obj, dict) and isinstance(obj.get("answers"), list):
+            for a in obj["answers"]:
+                if "skills_read" in obj:
+                    a.setdefault("skills_read", obj["skills_read"])
+            return obj["answers"]
+        if isinstance(obj, list):
+            return obj
     start, end = raw.find("["), raw.rfind("]")
     if start < 0 or end < 0:
         raise ValueError("no JSON list in reply")
