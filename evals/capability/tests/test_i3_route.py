@@ -11,7 +11,8 @@ def test_worked_example():
 
 def test_weights_sum_to_scale_and_ignore_bias():
     rng = np.random.default_rng(0)
-    z = rng.normal(size=64); b = rng.normal(size=64)
+    z = rng.normal(size=64)
+    b = rng.normal(size=64)
     idx, w = route(z, b, 6, 1.5)
     assert abs(w.sum() - 1.5) < 1e-9
     s = np.sqrt(np.logaddexp(0, z))
