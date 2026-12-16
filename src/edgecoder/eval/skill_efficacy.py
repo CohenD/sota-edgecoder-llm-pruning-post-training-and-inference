@@ -105,17 +105,29 @@ def load_tasks(path: Path) -> list[Task]:
 # ---------------------------------------------------------------------------- prompts
 
 
-def skill_text(skill_dir: Path, max_chars: int = 60_000) -> str:
-    """SKILL.md plus the Markdown files under the skill folder and any KB files it links."""
+def skill_text(skill_dir: Path, max_chars: int = 150_000) -> str:
+    """SKILL.md, the Markdown under the skill folder, and the KB files it references.
+
+    KB files are those named in Markdown links or backticks, resolved against the repo root or
+    the skill's ``metadata.kb`` directory.
+    """
     parts = []
     main = skill_dir / "SKILL.md"
-    parts.append(f"=== {main}\n{main.read_text()}")
+    text = main.read_text()
+    parts.append(f"=== {main}\n{text}")
     repo_root = skill_dir.parents[2] if len(skill_dir.parents) > 2 else skill_dir
-    linked = re.findall(r"\(([^)\s]+\.md)\)", main.read_text())
+    m = re.search(r"^---\n(.*?)\n---", text, re.S)
+    meta = (yaml.safe_load(m.group(1)) if m else {}) or {}
+    kb = (meta.get("metadata") or {}).get("kb")
+    names = re.findall(r"\(([^)\s]+\.md)\)", text) + re.findall(r"`([^`\s]+\.md)`", text)
+    linked = []
+    for x in names:
+        for cand in (repo_root / x, (repo_root / kb / x) if kb else None, skill_dir / x):
+            if cand is not None and cand.exists():
+                linked.append(cand)
+                break
     seen = {main.resolve()}
-    for rel in sorted(p for p in skill_dir.rglob("*.md")) + [
-        (skill_dir / x) if not x.startswith("docs/") else repo_root / x for x in linked
-    ]:
+    for rel in sorted(p for p in skill_dir.rglob("*.md")) + linked:
         p = Path(rel)
         if p.exists() and p.resolve() not in seen:
             seen.add(p.resolve())
