@@ -28,6 +28,7 @@ differ. Generic skills never override this KB.
 | Item | Value |
 |---|---|
 | Layers / hidden size | 40 / 5120. Hyper-connections: 4 residual copies (`hc_mult=4`), Sinkhorn mixing |
+| Causal encoder-decoder (CED) | Tech report §2.2: layers 0–19 are a causal encoder, 20–39 the decoder. Layer 20's single cache (built from the residual stream after layer 19) serves every decoder layer. No cross-attention; all attention is causal. Matters for prefill cost and for any layer removal (`text_only_and_removal.md` §3) |
 | MoE | 384 routed experts top-6 + 1 shared expert per layer; SwiGLU, intermediate 2304 |
 | Router | sqrt-softplus scores. The `noaux_tc` bias is used **only to select** experts. Weights come from unbiased scores, are renormalized over the selected set, then × 1.5 |
 | Attention | One 512-d KV latent, 64 query heads, sliding window 128 in every layer. Long-range KV is produced only by layers 2, 8, 14 (2:1 compressed) and 20 (1:1); the other layers reuse it. Indexer picks top-512 |

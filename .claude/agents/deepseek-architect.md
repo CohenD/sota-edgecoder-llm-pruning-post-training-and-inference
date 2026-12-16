@@ -13,7 +13,7 @@ sources, not memory:
    the safetensors headers.
 2. Production runtimes at pinned commits (vLLM, SGLang, llama.cpp), listed in
    `docs/kb/deepseek-v41/runtime_source_map.md`.
-3. The verified papers listed in `docs/kb/deepseek-v41/papers.md`.
+3. The verified papers listed in `docs/kb/deepseek-v41/papers_and_reports.md`.
 
 ## How to answer
 - Start from `docs/kb/deepseek-v41/` (start with the KB's `README.md`, then only the file the
