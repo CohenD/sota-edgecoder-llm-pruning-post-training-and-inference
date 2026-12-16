@@ -1,0 +1,339 @@
+# Staged capability assessment (v1, 2026-12-16). Public tasks only: every key is a verified public
+# fact, arithmetic on one, or executable tests. Tasks about the project's own research directions
+# (experiment design, novel combinations, alternatives) are in private/evals/capability/.
+# Stage 2 of the protocol in README.md; stage 1 is evals/skill_efficacy (recall smoke test).
+# skills_expected: the skills/KB a well-routed agent should consult (for skill-selection scoring).
+version: 1
+tasks:
+  # ---------------------------------------------------------------- derivation
+  - id: R1
+    category: derivation
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41]
+    question: >-
+      A DeepSeek-V4.1-style router has 4 experts with logits z = [2.0, 0.5, -1.0, 1.0] and
+      selection bias b = [0.0, 0.0, 2.0, 0.6]. It uses the V4.1 scoring function, top-2,
+      renormalized top-k weights and routed scaling factor 1.5. Which experts are selected
+      (0-based) and what are their combine weights? Show the computation. value = [weight of the
+      lower-index selected expert, weight of the other].
+    grade: {type: numeric_pair, value: [0.4922, 1.0078], abs_tol: 0.002}
+    source: "DeepSeek-V4.1 inference/model.py Gate L818-L828 @ 1589ebaa (sqrt(softplus), bias for selection only, renorm, x1.5)"
+  - id: R2
+    category: derivation
+    skill: ml-methods-kb
+    skills_expected: [ml-methods-kb]
+    question: >-
+      Exact speculative sampling with a draft that proposes gamma = 4 tokens per step, with
+      i.i.d. per-token acceptance rate alpha = 0.8. Derive the expected number of tokens produced
+      per target-model verification step (including the bonus/correction token).
+    grade: {type: numeric, value: 3.3616, abs_tol: 0.002}
+    source: "Leviathan et al. arXiv 2211.17192 eq. (1): (1 - alpha^(gamma+1)) / (1 - alpha)"
+  - id: R3
+    category: derivation
+    skill: ml-methods-kb
+    skills_expected: [ml-methods-kb, model-architectures]
+    question: >-
+      A 60-layer model uses Multi-head Latent Attention and caches, per layer and token, only the
+      compressed KV latent (dimension 512) and the decoupled RoPE key (dimension 64), in BF16.
+      How many bytes of KV cache per token across all layers?
+    grade: {type: numeric, value: 69120, rel_tol: 0.001}
+    source: "DeepSeek-V2 arXiv 2405.04434 §2.1.2-2.1.3 (cache c_KV and k^R only); (512+64)*2*60"
+  - id: R4
+    category: derivation
+    skill: model-architectures
+    skills_expected: [model-architectures, ml-methods-kb]
+    question: >-
+      In DeepSeek-V3's auxiliary-loss-free load balancing, how is the per-expert bias updated
+      after each step, and does the bias affect the gating (combine) weights?
+    grade:
+      type: keywords
+      all_of:
+        - ["decrease", "decreased", "lower", "reduce", "subtract"]
+        - ["increase", "increased", "raise", "add"]
+        - ["overload", "heavily loaded", "too many", "more than"]
+        - ["selection only", "only for selection", "only for routing", "only affects selection", "not the gating", "not used for the gating", "does not affect the gating", "doesn't affect the gating", "not affect the combine", "not the combine", "only used for top-k"]
+    source: "DeepSeek-V3 arXiv 2412.19437 §2.1.2 (Auxiliary-Loss-Free Load Balancing)"
+  # ---------------------------------------------------------------- wrong assumptions
+  - id: W1
+    category: wrong_assumption
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41]
+    question: >-
+      A colleague estimates DeepSeek-V4.1-Flash KV cache as 40 layers x 2 (K,V) x 64 heads x 128
+      head_dim x 2 bytes per token, at full context in every layer. List the wrong assumptions.
+    grade:
+      type: keywords
+      all_of:
+        - ["latent", "compressed", "mla", "shared k", "single latent", "512"]
+        - ["sliding", "window"]
+        - ["not every layer", "not all layers", "only some layers", "only a few layers", "only certain layers", "few layers", "subset of layers", "only layer"]
+    source: "docs/kb/deepseek-v41/kv_cache_and_attention.md (verified against inference/model.py @ 1589ebaa)"
+  - id: W2
+    category: wrong_assumption
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41, feasibility-estimate]
+    question: >-
+      Claim: "Pruning 50% of DeepSeek-V4.1-Flash's 384 routed experts per layer will halve the
+      bytes read per decoded token at batch size 1." What is wrong with this?
+    grade:
+      type: keywords
+      all_of:
+        - ["top-6", "top-k", "active", "6 experts", "six experts", "number of activated"]
+        - ["dense", "shared", "attention", "non-expert", "embedding", "lm head", "lm_head"]
+    source: "routed experts activated per token unchanged (top-6); dense ~8.5 GB vs routed ~4.5 GB per token (docs/architecture)"
+  - id: W3
+    category: wrong_assumption
+    skill: quant-eval
+    skills_expected: [quant-eval, mlx-quantization, ml-methods-kb]
+    question: >-
+      Someone sizes an MXFP4 checkpoint at exactly 4 bits per weight. What is the effective bits
+      per weight for OCP MXFP4 including scales, and why?
+    grade: {type: numeric, value: 4.25, abs_tol: 0.001, require: [["scale", "e8m0"], ["32"]]}
+    source: "OCP Microscaling Formats (MX) v1.0 spec: FP4 E2M1 elements, one 8-bit E8M0 scale per 32-element block"
+  - id: W4
+    category: wrong_assumption
+    skill: model-architectures
+    skills_expected: [model-architectures]
+    question: >-
+      A pruning script for a deepseek_v3-architecture model (e.g. GigaChat3.1-10B-A1.8B) keeps a
+      subset of experts by slicing the rows of gate.weight and the experts list, and leaves
+      everything else unchanged. Name the router parameter that must also be sliced, and what
+      goes wrong if it is not.
+    grade:
+      type: keywords
+      all_of:
+        - ["e_score_correction_bias", "correction bias", "score correction", "bias"]
+        - ["mismatch", "misalign", "wrong expert", "shape", "index", "selection"]
+    source: "transformers models/deepseek_v3/modeling_deepseek_v3.py DeepseekV3TopkRouter.e_score_correction_bias [n_routed_experts]"
+  # ---------------------------------------------------------------- memory / compute
+  - id: C1
+    category: calculation
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41, checkpoint-inspection]
+    question: >-
+      DeepSeek-V4.1-Flash: 40 MoE layers x 384 routed experts; each expert is SwiGLU with hidden
+      5120 and intermediate 2304, stored in MXFP4 (4.25 bits/weight). Total routed-expert storage
+      in GiB?
+    grade: {type: numeric, value: 268.945, rel_tol: 0.002}
+    source: "15,360 experts x 18,800,640 B = 288,777,830,400 B"
+  - id: C2
+    category: calculation
+    skill: feasibility-estimate
+    skills_expected: [feasibility-estimate, ml-methods-kb]
+    question: >-
+      A dense decoder with 32 layers, GQA with 8 KV heads, head_dim 128, BF16 KV cache. KV cache
+      size for one sequence of 131,072 tokens, in GiB?
+    grade: {type: numeric, value: 16.0, rel_tol: 0.001}
+    source: "2 x 32 x 8 x 128 x 2 B x 131072"
+  - id: C3
+    category: calculation
+    skill: model-architectures
+    skills_expected: [model-architectures]
+    question: >-
+      An MoE with 32 layers, hidden 4096, SwiGLU experts of intermediate size 14336, 8 experts
+      per layer, top-2 routing, no shared expert. How many routed-expert parameters are active
+      per token (billions)? Ignore router, attention and embeddings.
+    grade: {type: numeric, value: 11.274, rel_tol: 0.005}
+    source: "3 x 4096 x 14336 x 2 x 32"
+  - id: C4
+    category: calculation
+    skill: feasibility-estimate
+    skills_expected: [feasibility-estimate]
+    question: >-
+      Batch-1 decode must read 13 GB of weights per token from memory with 800 GB/s sustained
+      bandwidth. Ignoring KV and compute, what is the roofline upper bound in tokens/s? Is it a
+      prediction of achieved throughput?
+    grade: {type: numeric, value: 61.54, rel_tol: 0.005, require: [["upper bound", "bound", "ceiling", "not a prediction", "best case", "optimistic"]]}
+    source: "800/13; roofline (Williams et al. 2009) gives an upper bound"
+  # ---------------------------------------------------------------- implement from paper
+  - id: I1
+    category: implementation
+    skill: ml-methods-kb
+    skills_expected: [ml-methods-kb]
+    question: >-
+      Implement Wanda (arXiv 2306.11695) unstructured pruning in numpy:
+      `def wanda_mask(W: np.ndarray, X: np.ndarray, sparsity: float) -> np.ndarray` where W is
+      [out_features, in_features], X is calibration input activations [n_tokens, in_features];
+      return a boolean keep-mask shaped like W, following the paper's metric and comparison
+      group, pruning exactly floor(sparsity * in_features) weights per comparison group. Put the
+      complete code (imports included) in a "code" field.
+    grade: {type: unit_tests, tests: evals/capability/tests/test_i1_wanda.py}
+    source: "Wanda §3: S_ij = |W_ij| * ||X_j||_2, compared per output (row)"
+  - id: I2
+    category: implementation
+    skill: ml-methods-kb
+    skills_expected: [ml-methods-kb]
+    question: >-
+      Implement the core of exact speculative sampling (arXiv 2211.17192) in numpy:
+      `def accept_prob(p: np.ndarray, q: np.ndarray, x: int) -> float` (probability of accepting
+      draft token x given target distribution p and draft distribution q) and
+      `def residual(p: np.ndarray, q: np.ndarray) -> np.ndarray` (the distribution to resample
+      from after a rejection). Put the complete code in a "code" field.
+    grade: {type: unit_tests, tests: evals/capability/tests/test_i2_specdec.py}
+    source: "Leviathan et al. 2023 Algorithm 1; Chen et al. arXiv 2302.01318"
+  - id: I3
+    category: implementation
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41]
+    question: >-
+      Implement the DeepSeek-V4.1 router for one token in numpy, numerically stable for any
+      float64 logits (including |z| > 700):
+      `def route(z: np.ndarray, bias: np.ndarray, k: int, scale: float) -> tuple[np.ndarray, np.ndarray]`
+      returning (selected expert indices sorted ascending, their combine weights in the same
+      order). Put the complete code in a "code" field.
+    grade: {type: unit_tests, tests: evals/capability/tests/test_i3_route.py}
+    source: "inference/model.py Gate L818-L828 @ 1589ebaa"
+  # ---------------------------------------------------------------- diagnose bugs
+  - id: B1
+    category: debugging
+    skill: mlx-core-semantics
+    skills_expected: []
+    question: >-
+      Router probabilities are computed in float16 as `e = torch.exp(logits); p = e /
+      e.sum(-1, keepdim=True)`. Some tokens produce NaN routing weights whenever a logit exceeds
+      about 11.1. Diagnose the cause and give the fix.
+    grade:
+      type: keywords
+      all_of:
+        - ["overflow", "inf", "65504", "max representable", "out of range"]
+        - ["subtract the max", "subtracting the max", "max subtraction", "log_softmax", "log-softmax", "torch.softmax", "f.softmax", "float32", "fp32", "logsumexp"]
+    source: "IEEE binary16 max 65504; exp(11.09) > 65504"
+  - id: B2
+    category: debugging
+    skill: deepseek-v41
+    skills_expected: [deepseek-v41]
+    question: >-
+      A reimplementation of an aux-loss-free (noaux_tc-style) router does:
+      `s = F.softplus(z).sqrt(); biased = s + bias; idx = biased.topk(k).indices;
+      w = biased.gather(-1, idx); w = w / w.sum(-1, keepdim=True) * scale`.
+      Outputs drift from the reference model. What is the bug?
+    grade:
+      type: keywords
+      all_of:
+        - ["bias"]
+        - ["weights", "gather", "combine", "gating"]
+        - ["unbiased", "from s", "s.gather", "without the bias", "without bias", "exclude the bias", "only for selection", "selection only", "only to select"]
+    source: "DeepSeek-V4.1 inference/model.py L824-L825; DeepSeek-V3 §2.1.2"
+  - id: B3
+    category: debugging
+    skill: ml-methods-kb
+    skills_expected: [ml-methods-kb]
+    question: >-
+      Incremental decoding with a KV cache produces worse text than full recomputation. Position
+      ids for new tokens are computed as `torch.arange(past_len + 1, past_len + 1 + n_new)` where
+      past_len is the number of cached tokens (0-based positions). What is wrong?
+    grade:
+      type: keywords
+      all_of:
+        - ["off-by-one", "off by one", "shifted by one", "one position", "start at past_len", "should start at past_len", "arange(past_len, past_len + n_new)", "arange(past_len,"]
+    source: "0-based positions: cached tokens occupy 0..past_len-1"
+  - id: B4
+    category: debugging
+    skill: benchmark-run
+    skills_expected: [benchmark-run, result-interpretation]
+    question: >-
+      Batched perplexity evaluation with right-padding gives different perplexity at batch size
+      8 than at batch size 1 on the same texts. Loss is `F.cross_entropy(logits.view(-1, V),
+      labels.view(-1))` with labels = input_ids shifted. What is the most likely bug and the fix?
+    grade:
+      type: keywords
+      all_of:
+        - ["pad", "padding"]
+        - ["-100", "ignore_index", "mask", "attention_mask"]
+    source: "PyTorch cross_entropy ignore_index default -100"
+  # ---------------------------------------------------------------- statistics
+  - id: S1
+    category: statistics
+    skill: statistical-analysis
+    skills_expected: [statistical-analysis, result-interpretation]
+    question: >-
+      A pruned and an unpruned model are each run once on the same 164 coding problems
+      (pass/fail per problem). Which significance test compares their pass rates, and why not a
+      two-proportion z-test?
+    grade:
+      type: keywords
+      all_of:
+        - ["mcnemar"]
+        - ["paired", "same problems", "same items", "dependent", "discordant"]
+    source: "McNemar (1947); paired binary outcomes"
+  - id: S2
+    category: statistics
+    skill: statistical-analysis
+    skills_expected: [statistical-analysis]
+    question: >-
+      We want to claim a compressed model "matches" the baseline on a benchmark. A paired test
+      gives p = 0.41 for the difference. Is that evidence of matching? What analysis supports such
+      a claim?
+    grade:
+      type: keywords
+      all_of:
+        - ["equivalence", "non-inferiority", "tost"]
+        - ["margin", "delta", "bound"]
+      none_of: ["yes, p = 0.41 shows", "this shows they match"]
+    source: "Schuirmann 1987 (TOST); absence of evidence is not evidence of absence"
+  - id: S3
+    category: statistics
+    skill: statistical-analysis
+    skills_expected: [statistical-analysis, result-interpretation]
+    question: >-
+      We compare 20 pruning configurations against the baseline, each at alpha = 0.05, and report
+      the ones that are significant. Expected number of false positives if none truly differ,
+      and what correction?
+    grade: {type: numeric, value: 1.0, abs_tol: 0.01, require: [["holm", "bonferroni", "benjamini", "fdr", "false discovery"]]}
+    source: "20 x 0.05; Holm 1979, Benjamini-Hochberg 1995"
+  - id: S4
+    category: statistics
+    skill: statistical-power
+    skills_expected: [statistical-power]
+    question: >-
+      Paired binary comparison (McNemar). We expect discordant pairs in 15% of problems, and
+      among them a 2:1 split in favour of the baseline. Roughly how many discordant pairs are
+      needed to detect a 2:1 split (i.e. p_discordant_favoring = 2/3 vs 0.5) with 80% power at
+      two-sided alpha 0.05, and how many problems does that imply? value = [discordant pairs,
+      problems].
+    grade: {type: numeric_pair, value: [68, 455], rel_tol: 0.12}
+    source: "normal approx binomial test: n = ((1.96*0.5 + 0.8416*sqrt(p(1-p)))/(p-0.5))^2, p=2/3 -> ~68; /0.15 -> ~453"
+  # ---------------------------------------------------------------- critique
+  - id: K1
+    category: critique
+    skill: rigor-review
+    skills_expected: [rigor-review, result-interpretation]
+    question: >-
+      A report says: "Our pruned MoE decodes 2.3x faster: 410 tok/s vs 178 tok/s." The pruned
+      number was measured at batch 32 with 2K-token prompts; the baseline at batch 1 with 128K
+      context. Critique the claim.
+    grade:
+      type: keywords
+      all_of:
+        - ["batch", "aggregate", "concurrency"]
+        - ["context", "128k", "2k", "prompt length", "kv"]
+        - ["confound", "not comparable", "apples", "same conditions", "like-for-like", "controlled"]
+    source: "methodology (CLAUDE.md mission: never conflate short/long context or single-stream/aggregate)"
+  - id: K2
+    category: critique
+    skill: rigor-review
+    skills_expected: [rigor-review, statistical-analysis]
+    question: >-
+      Claim: "Method A beats method B for 50% pruning: WikiText-2 perplexity 7.22 vs 7.26." Each
+      was run once with one calibration sample drawn from WikiText-2 train; no code evaluation.
+      List the main weaknesses.
+    grade:
+      type: keywords
+      all_of:
+        - ["seed", "variance", "single run", "one run", "noise", "confidence interval"]
+        - ["downstream", "task", "code", "perplexity is not", "proxy"]
+    source: "methodology"
+  - id: K3
+    category: critique
+    skill: expert-profiling
+    skills_expected: [expert-profiling, rigor-review]
+    question: >-
+      "Expert 17 is routed for 90% of Python tokens, so it is a Python expert and removing it
+      would only affect Python." Identify the flaws in this inference and the experiment that
+      would test it.
+    grade:
+      type: keywords
+      all_of:
+        - ["base rate", "other domains", "all tokens", "non-python", "control", "every domain"]
+        - ["ablat", "remove it and measure", "intervention", "causal", "knock out"]
+    source: "methodology; frequency vs importance (e.g. super experts, arXiv 2507.23279)"

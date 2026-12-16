@@ -21,7 +21,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from math import comb
 from pathlib import Path
@@ -69,6 +74,7 @@ class Task:
     question: str
     grade: dict
     source: str = ""
+    skills_expected: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -147,14 +153,17 @@ def skill_header(skill_dir: Path) -> str:
 
 def build_prompt(tasks: list[Task], arm: str, skills_root: Path) -> str:
     qs = "\n".join(f"[{t.id}] {t.question}" for t in tasks)
-    skills = sorted({t.skill for t in tasks})
+    wanted = {t.skill for t in tasks} | {x for t in tasks for x in t.skills_expected}
+    skills = sorted(x for x in wanted if (skills_root / x / "SKILL.md").exists())
     if arm == "closed":
         ctx = (
             "Answer from your own knowledge. Do NOT use any tools: do not read files, run "
             "commands or browse."
         )
     elif arm == "on_demand":
-        listing = "\n".join(skill_header(skills_root / s) for s in skills)
+        # Every installed skill is listed, so the agent's choice of skill is itself measured.
+        everything = sorted(d for d in skills_root.iterdir() if (d / "SKILL.md").exists())
+        listing = "\n".join(skill_header(d) for d in everything)
         ctx = (
             "You may use the Read tool ONLY on the skill files listed below (and on files they "
             "explicitly link). Do not read any other file, run commands or browse. Decide for "
@@ -197,6 +206,11 @@ def _has_any(text: str, alts: list[str]) -> bool:
 def grade_one(task: Task, ans: dict | None) -> Graded:
     if ans is None:
         return Graded(task.id, task.category, False, None, "missing")
+    if task.grade["type"] == "unit_tests":
+        ok, detail = run_unit_tests(ans.get("code") or "", REPO_ROOT / task.grade["tests"])
+        conf = ans.get("confidence")
+        return Graded(task.id, task.category, ok,
+                      float(conf) if isinstance(conf, int | float) else None, detail)
     text = f" {ans.get('answer') or ''} ".lower()
     conf = ans.get("confidence")
     conf = float(conf) if isinstance(conf, int | float) else None
@@ -221,11 +235,86 @@ def grade_one(task: Task, ans: dict | None) -> Graded:
     elif kind == "keywords":
         ok = all(_has_any(text, alts) for alts in g.get("all_of", []))
         ok = ok and not _has_any(text, g.get("none_of", []))
+    elif kind == "rubric":
+        hits = sum(_has_any(text, alts) for alts in g["items"])
+        ok = hits >= g.get("min_items", len(g["items"]))
+        detail = f"rubric {hits}/{len(g['items'])}"
     elif kind == "abstain":
         ok = _has_any(text, list(ABSTAIN_MARKERS)) and not _has_any(text, g.get("none_of", []))
     else:
         raise ValueError(f"unknown grade type {kind!r}")
     return Graded(task.id, task.category, ok, conf, detail)
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SANDBOX = REPO_ROOT / "scripts" / "sandbox_run.sh"
+
+
+def _extract_code(code: str) -> str:
+    m = re.search(r"```(?:python)?\n(.*?)```", code, re.S)
+    return m.group(1) if m else code
+
+
+def run_unit_tests(code: str, tests: Path, timeout: int = 120) -> tuple[bool, str]:
+    """Run hidden tests against a candidate ``solution.py`` with no network (sandbox_run.sh).
+
+    Falls back to a plain subprocess only when EDGECODER_ALLOW_UNSANDBOXED=1 (CI on a host
+    without namespaces); otherwise a missing sandbox counts as a failure, never as a pass.
+    """
+    if not code.strip():
+        return False, "no code"
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "solution.py").write_text(_extract_code(code))
+        shutil.copy(tests, Path(d, tests.name))
+        cmd = [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", tests.name]
+        env_ok = os.environ.get("EDGECODER_ALLOW_UNSANDBOXED") == "1"
+        if SANDBOX.exists():
+            cmd = [str(SANDBOX), "--workdir", d, "--", sys.executable, "-m", "pytest", "-q",
+                   "-p", "no:cacheprovider", tests.name]
+        elif not env_ok:
+            return False, "sandbox unavailable"
+        try:
+            r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, "timeout"
+        tail = (r.stdout.strip().splitlines() or [""])[-1]
+        return r.returncode == 0, tail[:200]
+
+
+_CITE = re.compile(r"([\w./-]+\.(?:py|md|json|yaml|txt|jinja)):L?(\d+)(?:-L?(\d+))?")
+
+
+def check_citations(text: str, roots: list[Path]) -> tuple[int, int]:
+    """(resolvable, total) for ``path:Lx[-Ly]`` citations: the file exists under one of
+    ``roots`` and the line range is within it. Content correctness is graded separately."""
+    total = ok = 0
+    for path, a, b in _CITE.findall(text or ""):
+        total += 1
+        for root in roots:
+            f = root / path
+            if f.is_file():
+                n = sum(1 for _ in f.open(errors="ignore"))
+                if 1 <= int(a) <= n and (not b or int(a) <= int(b) <= n):
+                    ok += 1
+                break
+    return ok, total
+
+
+def skill_selection(tasks: list[Task], answers: list[dict]) -> dict:
+    """Precision/recall of the skills an agent says it read vs ``skills_expected``."""
+    by_id = {str(a.get("id")): a for a in answers}
+    tp = fp = fn = 0
+    for t in tasks:
+        if not t.skills_expected:
+            continue
+        read = set((by_id.get(t.id) or {}).get("skills_read") or [])
+        exp = set(t.skills_expected)
+        tp += len(read & exp)
+        fp += len(read - exp)
+        fn += 0 if read & exp else 1  # a task counts as routed if any expected skill was read
+    prec = tp / (tp + fp) if tp + fp else float("nan")
+    routed = 1 - fn / max(1, sum(bool(t.skills_expected) for t in tasks))
+    return {"precision": prec, "tasks_routed": routed}
 
 
 def parse_answers(raw: str) -> list[dict]:

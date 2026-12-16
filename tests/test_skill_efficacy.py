@@ -57,3 +57,35 @@ def test_parse_and_mcnemar():
     n10, n01, p = mcnemar_exact(a, b)
     assert (n10, n01) == (6, 0)
     assert abs(p - 2 / 64) < 1e-12
+
+
+def test_capability_unit_tests_and_rubric():
+    import shutil as _sh
+
+    from edgecoder.eval.skill_efficacy import (
+        REPO_ROOT,
+        Task,
+        check_citations,
+        grade_one,
+        load_tasks,
+        skill_selection,
+    )
+
+    tasks = {t.id: t for t in load_tasks(REPO_ROOT / "evals/capability/tasks.yaml")}
+    good = (
+        "import numpy as np\n"
+        "def route(z, bias, k, scale):\n"
+        "    s = np.sqrt(np.logaddexp(0, z)); idx = np.sort(np.argsort(-(s + bias))[:k])\n"
+        "    return idx, scale * s[idx] / s[idx].sum()\n"
+    )
+    bad = good.replace("np.logaddexp(0, z)", "np.log1p(np.exp(z))").replace("s + bias", "s")
+    if _sh.which("unshare"):
+        assert grade_one(tasks["I3"], {"code": good}).correct
+        assert not grade_one(tasks["I3"], {"code": bad}).correct
+    rub = Task("X", "design", "s", "q", {"type": "rubric", "items": [["baseline"], ["seed"]], "min_items": 2})
+    assert grade_one(rub, {"answer": "use a baseline and 3 seeds"}).correct
+    assert not grade_one(rub, {"answer": "use a baseline"}).correct
+    ok, total = check_citations("see README.md:L1-L2 and nope.py:3", [REPO_ROOT])
+    assert (ok, total) == (1, 2)
+    sel = skill_selection([tasks["R1"]], [{"id": "R1", "skills_read": ["deepseek-v41", "hf-cli"]}])
+    assert sel["tasks_routed"] == 1.0 and sel["precision"] == 0.5
