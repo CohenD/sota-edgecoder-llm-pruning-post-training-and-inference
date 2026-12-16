@@ -1,0 +1,28 @@
+SOTA EdgeCoder
+Copyright 2026 the SOTA EdgeCoder authors.
+
+This repository is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository does not contain or redistribute third-party model weights or datasets. Code
+here refers to, downloads, or processes the following third-party artifacts. Each remains under
+its own license, and the Apache-2.0 license of this repository does NOT apply to them.
+
+Models (referenced by exact Hugging Face revision in configs/):
+  - deepseek-ai/DeepSeek-V4.1-Flash-1214 ............ MIT License (DeepSeek)
+  - ai-sage/GigaChat3.1-10B-A1.8B-bf16 .............. MIT License
+  - openbmb/MiniCPM5-15B-A2.5B ...................... Apache-2.0 (check model card before use)
+
+Datasets (pinned revisions in src/edgecoder/data/sources.py):
+  - SWE-bench/SWE-smith-trajectories ................ MIT
+  - bigcode/bigcodebench ............................ Apache-2.0
+  - Salesforce/wikitext (wikitext-103-raw-v1) ....... CC-BY-SA-3.0 (attribution, share-alike)
+  - qiaojin/PubMedQA (pqa_labeled) .................. MIT
+  - coastalcph/lex_glue (scotus) .................... CC-BY-4.0 (attribution)
+
+Software dependencies (installed separately, not vendored):
+  - PyTorch (BSD-3-Clause), Hugging Face transformers / datasets / huggingface_hub /
+    safetensors / accelerate (Apache-2.0), NumPy (BSD-3-Clause), PyYAML (MIT),
+    google-colab-cli (Apache-2.0, optional).
+
+Derived artifacts produced with this code (e.g. pruned or fine-tuned weights) are governed by
+the license of the model they were derived from, not by this repository's license.

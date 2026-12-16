@@ -1,0 +1,69 @@
+import pytest
+
+from edgecoder.compute import (
+    Approval,
+    BudgetExceeded,
+    ColabCLIProvider,
+    JobSpec,
+    Ledger,
+    LocalProvider,
+    UnknownRate,
+)
+
+
+def ledger(tmp_path, **kw):
+    a = Approval(limit_cu=10.0, per_job_cap_cu=6.0, max_job_hours=3.0, allowed=["colab/T4", "colab/L4"], **kw)
+    return Ledger(tmp_path / "ledger.jsonl", approval=a)
+
+
+def test_no_approval_refuses_paid_jobs(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", approval=Approval())
+    with pytest.raises(BudgetExceeded):
+        led.reserve("j", "colab", "T4", 0.1)
+    led.reserve("cpu", "local", "CPU", 5.0)  # zero-cost jobs always allowed
+
+
+def test_reserve_commit_and_caps(tmp_path):
+    led = ledger(tmp_path)
+    led.reserve("a", "colab", "L4", 2.0)  # 2 h x 2.5 = 5 CU worst case
+    assert led.reserved() == pytest.approx(5.0)
+    with pytest.raises(BudgetExceeded):
+        led.reserve("b", "colab", "L4", 2.4)  # 6 CU > remaining 5
+    with pytest.raises(BudgetExceeded):
+        led.reserve("c", "colab", "A100", 0.1)  # accelerator not approved
+    with pytest.raises(BudgetExceeded):
+        led.reserve("d", "colab", "T4", 3.5)  # over per-job hours
+    led.commit("a", hours=1.0, cu=1.7)
+    s = led.summary()
+    assert s["spent_cu"] == pytest.approx(1.7) and s["reserved_cu"] == 0 and s["remaining_cu"] == pytest.approx(8.3)
+    with pytest.raises(ValueError):
+        led.commit("a", hours=1.0)
+
+
+def test_unknown_rate_refused(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", approval=Approval(limit_cu=100, allowed=["colab/G4"]))
+    with pytest.raises(UnknownRate):
+        led.reserve("g", "colab", "G4", 0.5)
+
+
+def test_colab_command_and_env_allowlist(tmp_path):
+    p = ColabCLIProvider(ledger=ledger(tmp_path), auth="adc")
+    job = JobSpec("e002", tmp_path / "job.py", accelerator="L4", max_hours=1.0, args=["--x", "1"],
+                  env={"EDGECODER_SEED": "0"})
+    cmd = p.command(job, "e002-id")
+    assert cmd[:3] == ["colab", "--auth", "adc"] and "run" in cmd and cmd[cmd.index("--gpu") + 1] == "L4"
+    assert cmd[-3:] == [str(tmp_path / "job.py"), "--x", "1"] and "EDGECODER_SEED=0" in cmd
+    assert "--keep" not in cmd
+    kept = p.command(JobSpec("e002", tmp_path / "job.py", accelerator="L4", artifacts=["/content/o.tar.gz"]), "id")
+    assert "--keep" in kept
+    with pytest.raises(ValueError):
+        JobSpec("bad", tmp_path / "job.py", env={"HF_TOKEN": "x"})
+
+
+def test_local_provider_runs_and_logs(tmp_path):
+    script = tmp_path / "job.py"
+    script.write_text("print('ok')\n")
+    led = ledger(tmp_path)
+    res = LocalProvider(ledger=led, log_dir=tmp_path / "jobs").launch(JobSpec("t", script), dry_run=False)
+    assert res.returncode == 0 and res.stdout_path.read_text().strip() == "ok"
+    assert led.summary()["open_jobs"] == [] and led.spent() == 0

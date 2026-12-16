@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(pytest:*)",
+      "Bash(.venv/bin/python -m pytest:*)",
+      "Bash(ruff check:*)",
+      "Bash(.venv/bin/ruff check:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(edgecoder-inventory:*)",
+      "Bash(edgecoder-feasibility:*)",
+      "Bash(colab sessions)",
+      "Bash(colab usage)",
+      "Bash(nvidia-smi:*)",
+      "Bash(df -h:*)",
+      "Bash(free -g:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/credentials*.json)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.cache/huggingface/token)",
+      "Bash(colab pay:*)",
+      "Bash(gcloud billing:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ]
+  }
+}

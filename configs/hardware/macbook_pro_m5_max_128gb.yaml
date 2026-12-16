@@ -1,0 +1,17 @@
+# MacBook Pro M5 Max, 128 GB. Bandwidth from Apple specs (614 GB/s); efficiency terms copied from
+# the M5 Ultra calibration (ASSUMPTION); FLOPs assumed at half the Ultra assumption.
+name: MacBook Pro M5 Max 128GB
+memory_gb: 128
+usable_memory_gb: 116
+mem_bw_gbps: 614
+bw_efficiency: 0.75
+peak_tflops_fp16: 55
+compute_efficiency: 0.6
+ssd_read_gbps: 10.0
+ssd_random_iops: 400000
+ssd_latency_us: 80
+step_overhead_ms: 2.0
+price_usd: null
+verified: false
+sources: ["https://www.apple.com/macbook-pro/specs/"]
+notes: Democratization tier 1 (128 GB unified memory).
