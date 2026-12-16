@@ -161,6 +161,7 @@ class StreamedCausalLM:
         that variant's routing policy). Returns final-normed hidden states per variant [N, S, H].
         """
         variants = list(variants)
+        self.last_prenorm: dict[str, torch.Tensor] = {}
         n, s = input_ids.shape
         pos = torch.arange(s).unsqueeze(0)
         embeds = self.base.embed_tokens(input_ids)
@@ -181,6 +182,7 @@ class StreamedCausalLM:
                     h[c:c + chunk_size] = layer(h[c:c + chunk_size], position_embeddings=pe, attention_mask=mask,
                                                 position_ids=pos, cache=None, use_cache=False)
             release(layer)
+        self.last_prenorm = hidden  # final hidden states before the final norm (e.g. for MTP heads)
         return {v: self.base.norm(h) for v, h in hidden.items()}
 
     @torch.inference_mode()

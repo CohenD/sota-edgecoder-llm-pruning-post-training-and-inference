@@ -23,14 +23,14 @@ keep_sets:                                  # per-layer masks from calib-split r
   calib_sources:
     agentic: [agentic_swe]
     general: [prose_wiki, medical, legal]
-variants:                                   # native top-k = 16
-  native: {policy: native}
-  k12:    {policy: fixed_k, params: {k: 12}}
-  k8:     {policy: fixed_k, params: {k: 8}}
-  k6:     {policy: fixed_k, params: {k: 6}}
-  k4:     {policy: fixed_k, params: {k: 4}}
-  k8_drop: {policy: fixed_k, params: {k: 8, renorm: false}}
-  topp_0.8: {policy: top_p, params: {p: 0.8}}
+variants:                                   # native top-k = 16. "drop" = normalize by the native top-k mass
+  native: {policy: native}                  # (k1/k2 scheme of 2609.04575); default renorm = over kept experts
+  k12_drop: {policy: fixed_k, params: {k: 12, renorm: false}}
+  k8_drop:  {policy: fixed_k, params: {k: 8, renorm: false}}
+  k6_drop:  {policy: fixed_k, params: {k: 6, renorm: false}}
+  k4_drop:  {policy: fixed_k, params: {k: 4, renorm: false}}
+  k8_renorm: {policy: fixed_k, params: {k: 8}}             # semantics contrast at equal k, on task metrics
+  topp_0.8_drop: {policy: top_p, params: {p: 0.8, renorm: false}}
   agentic_keep0.5: {policy: native, keep_set: agentic_keep0.5}
   general_keep0.5: {policy: native, keep_set: general_keep0.5}
   agentic_keep0.75: {policy: native, keep_set: agentic_keep0.75}

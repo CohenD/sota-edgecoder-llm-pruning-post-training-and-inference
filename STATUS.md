@@ -18,11 +18,17 @@ privately (see CLAUDE.md)._
 - **Fidelity metrics**, pinned calibration/eval data sources, run manifests.
 - **Compute-provider abstraction** (local, Colab CLI) with a CU ledger and hard budget
   enforcement.
+- **E001 analysis script:** `scripts/analyze_e001.py`. **Budget-enforced job launcher:**
+  `scripts/launch_job.py`.
 - **Agent infrastructure:** `CLAUDE.md`, `AGENTS.md`, 10 specialist agents, 11 workflow skills.
 
-## In progress
-- E001 (CPU proxy): active-expert elasticity, adaptive budgets, routing locality, domain
-  keep-sets (`experiments/E001-topk-elasticity/`).
+## In progress (CPU proxy, 0 CU; results kept private)
+- **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
+  (`experiments/E001-topk-elasticity/`).
+- **E001b:** adaptive policies under drop semantics (same protocol).
+- **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
+  (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
+  (`src/edgecoder/runtime/mtp.py`).
 
 ## Next
 1. Finish the E001 analysis. Decide which flagship-relevant quantities need GPU measurement.

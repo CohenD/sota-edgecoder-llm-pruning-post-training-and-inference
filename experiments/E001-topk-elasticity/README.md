@@ -83,3 +83,13 @@ pre-registered.
 
 ## Results
 Recorded privately (`private/results/E001.md`) pending owner approval.
+
+## E001b: follow-up, adaptive policies under drop semantics
+- **Config:** `configs/experiments/e001b_drop_semantics_gigachat_cpu.yaml`
+- **Run:** `python scripts/run_e001.py <config> --stages B`
+- **Design:** identical data, split and metrics to stage B, but every reduced-expert policy keeps
+  the native normalizer (drop semantics, as in 2609.04575).
+- **Question:** does any adaptive policy beat fixed-k at matched mean active experts once the
+  normalization is held fixed?
+- **Pre-registered before any E001b output.** Prediction: the adaptive-vs-fixed difference stays
+  within ±0.01 top-1 at matched cost.

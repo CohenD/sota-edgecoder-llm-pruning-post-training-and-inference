@@ -74,6 +74,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("config")
     ap.add_argument("--smoke", action="store_true", help="tiny sizes to validate the pipeline end to end")
+    ap.add_argument("--stages", default="ABC",
+                    help="stages to run; B always runs (it computes the native reference), e.g. --stages B")
+    ap.add_argument("--calib-stats", help="calib_stats.pt from an earlier run (stage C without stage A)")
     a = ap.parse_args()
     cfg = yaml.safe_load(Path(a.config).read_text())
     if a.smoke:
@@ -84,7 +87,7 @@ def main():
         cfg["pruning"]["calib_sources"] = {"agentic": ["agentic_swe"]}
     torch.manual_seed(cfg["seed"])
     torch.set_num_threads(max(1, torch.get_num_threads()))
-    run = Run("E001" + ("-smoke" if a.smoke else ""), cfg)
+    run = Run(cfg.get("experiment_id", "E001") + ("-smoke" if a.smoke else ""), {**cfg, "stages": a.stages})
     L = cfg["seq_len"]
 
     mcfg = load_config(cfg["model"]["local_dir"])
@@ -112,42 +115,46 @@ def main():
         return slice(sl.start * L, sl.stop * L)
 
     # ---- stage A: calibration statistics -----------------------------------------------------
+    if "A" not in a.stages:
+        stats = torch.load(a.calib_stats, weights_only=False) if a.calib_stats else {"freq": {}, "mass": {}}
+        freq, mass = stats["freq"], stats["mass"]
     t0 = time.time()
-    streamed_pass(sm, ctl, calib_ids, {"calib_native": (NativeTopK(), None)}, cfg["chunk_size"])
-    recA = layer_records(ctl, "calib_native")
-    freq = {d: np.stack([rs.frequency(r["indices"][tok_rows(sl)], r["active"][tok_rows(sl)], E) for r in recA.values()])
-            for d, sl in cs.items()}
-    mass = {d: np.stack([rs.weight_mass(r["indices"][tok_rows(sl)], r["weights"][tok_rows(sl)].float(),
-                                        r["active"][tok_rows(sl)], E) for r in recA.values()]) for d, sl in cs.items()}
-    doms = list(cs)
-    overlap = {f"{x}|{y}": {"js": float(np.mean([rs.js_divergence(freq[x][li] + 1e-9, freq[y][li] + 1e-9)
-                                                  for li in range(len(recA))])),
-                            "jaccard_top50pct": float(np.mean([rs.topm_jaccard(mass[x][li], mass[y][li], E // 2)
-                                                               for li in range(len(recA))]))}
-               for i, x in enumerate(doms) for y in doms[i + 1:]}
-    for d, sl in cs.items():
-        n_tok = (sl.stop - sl.start) * L
-        per_layer = []
-        for li, r in recA.items():
-            rows = tok_rows(sl)
-            curve = rs.union_curve(r["indices"][rows], r["active"][rows], L, tuple(cfg["union_ns"]))
-            fit = rs.fit_locality(curve, freq[d][li], n_tok)
-            per_layer.append({"curve": curve, "rho": fit["rho"],
-                              "overlap_prev": rs.consecutive_overlap(r["indices"][rows], r["active"][rows], L),
-                              "experts_for_90pct": rs.experts_for_share(freq[d][li], 0.9),
-                              "experts_for_99pct": rs.experts_for_share(freq[d][li], 0.99)})
-        run.log({"stage": "A", "domain": d,
-                 "rho_mean": float(np.mean([p["rho"] for p in per_layer])),
-                 "overlap_prev_mean": float(np.mean([p["overlap_prev"] for p in per_layer])),
-                 "union_curve_mean": {n: float(np.mean([p["curve"][n] for p in per_layer])) for n in cfg["union_ns"]},
-                 "independent_union_mean": {n: float(np.mean([rs.independent_union(freq[d][li], n_tok, n)
-                                                              for li in range(len(recA))])) for n in cfg["union_ns"]},
-                 "experts_for_90pct_mean": float(np.mean([p["experts_for_90pct"] for p in per_layer])),
-                 "experts_for_99pct_mean": float(np.mean([p["experts_for_99pct"] for p in per_layer])),
-                 "per_layer": per_layer})
-    run.log({"stage": "A", "domain_overlap": overlap, "secs": round(time.time() - t0, 1)})
-    torch.save({"freq": freq, "mass": mass}, run.dir / "calib_stats.pt")
-    ctl.reset_records()
+    if "A" in a.stages:
+        streamed_pass(sm, ctl, calib_ids, {"calib_native": (NativeTopK(), None)}, cfg["chunk_size"])
+        recA = layer_records(ctl, "calib_native")
+        freq = {d: np.stack([rs.frequency(r["indices"][tok_rows(sl)], r["active"][tok_rows(sl)], E) for r in recA.values()])
+                for d, sl in cs.items()}
+        mass = {d: np.stack([rs.weight_mass(r["indices"][tok_rows(sl)], r["weights"][tok_rows(sl)].float(),
+                                            r["active"][tok_rows(sl)], E) for r in recA.values()]) for d, sl in cs.items()}
+        doms = list(cs)
+        overlap = {f"{x}|{y}": {"js": float(np.mean([rs.js_divergence(freq[x][li] + 1e-9, freq[y][li] + 1e-9)
+                                                      for li in range(len(recA))])),
+                                "jaccard_top50pct": float(np.mean([rs.topm_jaccard(mass[x][li], mass[y][li], E // 2)
+                                                                   for li in range(len(recA))]))}
+                   for i, x in enumerate(doms) for y in doms[i + 1:]}
+        for d, sl in cs.items():
+            n_tok = (sl.stop - sl.start) * L
+            per_layer = []
+            for li, r in recA.items():
+                rows = tok_rows(sl)
+                curve = rs.union_curve(r["indices"][rows], r["active"][rows], L, tuple(cfg["union_ns"]))
+                fit = rs.fit_locality(curve, freq[d][li], n_tok)
+                per_layer.append({"curve": curve, "rho": fit["rho"],
+                                  "overlap_prev": rs.consecutive_overlap(r["indices"][rows], r["active"][rows], L),
+                                  "experts_for_90pct": rs.experts_for_share(freq[d][li], 0.9),
+                                  "experts_for_99pct": rs.experts_for_share(freq[d][li], 0.99)})
+            run.log({"stage": "A", "domain": d,
+                     "rho_mean": float(np.mean([p["rho"] for p in per_layer])),
+                     "overlap_prev_mean": float(np.mean([p["overlap_prev"] for p in per_layer])),
+                     "union_curve_mean": {n: float(np.mean([p["curve"][n] for p in per_layer])) for n in cfg["union_ns"]},
+                     "independent_union_mean": {n: float(np.mean([rs.independent_union(freq[d][li], n_tok, n)
+                                                                  for li in range(len(recA))])) for n in cfg["union_ns"]},
+                     "experts_for_90pct_mean": float(np.mean([p["experts_for_90pct"] for p in per_layer])),
+                     "experts_for_99pct_mean": float(np.mean([p["experts_for_99pct"] for p in per_layer])),
+                     "per_layer": per_layer})
+        run.log({"stage": "A", "domain_overlap": overlap, "secs": round(time.time() - t0, 1)})
+        torch.save({"freq": freq, "mass": mass}, run.dir / "calib_stats.pt")
+        ctl.reset_records()
 
     # ---- stage B: routing policies -------------------------------------------------------------
     t0 = time.time()
@@ -186,20 +193,21 @@ def main():
     ctl.reset_records()
 
     # ---- stage C: domain-calibrated pruning ----------------------------------------------------
-    t0 = time.time()
-    pc = cfg["pruning"]
-    score = mass if pc["criterion"] == "mass" else freq
-    pvariants = {}
-    for src_name, src_doms in pc["calib_sources"].items():
-        agg = sum(score[d] for d in src_doms)
-        for frac in pc["keep_fractions"]:
-            keep = round(E * frac)
-            masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
-            pvariants[f"prune_{src_name}_keep{frac}"] = (NativeTopK(), masks)
-    hs = streamed_pass(sm, ctl, eval_ids, pvariants, cfg["chunk_size"])
-    for name in pvariants:
-        evaluate("C", name, hs[name], layer_records(ctl, name))
-    run.log({"stage": "C", "secs": round(time.time() - t0, 1)})
+    if "C" in a.stages:
+        t0 = time.time()
+        pc = cfg["pruning"]
+        score = mass if pc["criterion"] == "mass" else freq
+        pvariants = {}
+        for src_name, src_doms in pc["calib_sources"].items():
+            agg = sum(score[d] for d in src_doms)
+            for frac in pc["keep_fractions"]:
+                keep = round(E * frac)
+                masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
+                pvariants[f"prune_{src_name}_keep{frac}"] = (NativeTopK(), masks)
+        hs = streamed_pass(sm, ctl, eval_ids, pvariants, cfg["chunk_size"])
+        for name in pvariants:
+            evaluate("C", name, hs[name], layer_records(ctl, name))
+        run.log({"stage": "C", "secs": round(time.time() - t0, 1)})
     run.finish({"status": "ok"})
     print("done:", run.dir)
 
