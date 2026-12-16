@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-16 (session 1). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-16 (session 1, tooling update). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
 
 ## Exists and is tested
@@ -20,9 +20,26 @@ privately (see CLAUDE.md)._
   enforcement.
 - **E001 analysis script:** `scripts/analyze_e001.py`. **Budget-enforced job launcher:**
   `scripts/launch_job.py`.
-- **Agent infrastructure:** `CLAUDE.md`, `AGENTS.md`, 10 specialist agents, 11 workflow skills.
+- **Agent infrastructure:** `CLAUDE.md`, `AGENTS.md`, 12 specialist agents (including
+  `deepseek-architect` and `methodologist`), 11 in-house workflow skills.
+- **Vetted third-party skills:** 13 installed and 21 catalogued from 7 security-reviewed repos,
+  pinned and patched through `third_party/skills/manifest.yaml` (`scripts/vendor_skills.py
+  --check` detects drift). Review summary: `third_party/skills/README.md`.
+- **Research MCP servers** (`.mcp.json`): Hugging Face, arXiv (`arxiv-mcp-server` 0.8.2),
+  DeepWiki, all verified with live calls in a cloud session. CLI fallback `edgecoder-mcp`.
+  A `PreToolUse` outbound guard enforces the data-exposure policy (`docs/infra/research_tools.md`).
+- **Skill-efficacy harness** (`evals/skill_efficacy/`): pre-registered three-arm protocol,
+  16 tasks with verified keys, deterministic grader. The pilot has not been run yet.
+- **Cloud environment setup script** saved to the owner's environment. It installs the CPU-torch
+  venv, Colab CLI 0.8.1 and the arXiv MCP server, and is unproven until a fresh container
+  builds with it.
 
-## In progress (CPU proxy, 0 CU; results kept private)
+## In progress
+- **DeepSeek-V4.1 knowledge base** (`docs/kb/deepseek-v41/`, not yet published): 15 source-cited
+  reference files are drafted. They are awaiting an independent citation check before publication
+  and before the `deepseek-v41` skill is written.
+
+## Paused (CPU proxy, 0 CU; results kept private)
 - **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
   (`experiments/E001-topk-elasticity/`).
 - **E001b:** adaptive policies under drop semantics (same protocol).
@@ -32,6 +49,8 @@ privately (see CLAUDE.md)._
   (`src/edgecoder/runtime/mtp.py`).
 
 ## Next
+0. Verify and publish the DeepSeek KB, write the `deepseek-v41` skill, then run the
+   skill-efficacy pilot.
 1. Finish the E001 analysis. Decide which flagship-relevant quantities need GPU measurement.
 2. First GPU experiment on a single-GPU MoE proxy, with task metrics, once the owner approves a
    budget.
