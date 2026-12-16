@@ -130,8 +130,8 @@ class ColabCLIProvider(Provider):
     def available(self):
         if shutil.which("colab") is None:
             return False, f"colab CLI not installed (uv tool install google-colab-cli=={self.PINNED_VERSION})"
-        try:
-            v = subprocess.run(["colab", "usage"], capture_output=True, text=True, timeout=60)
+        try:  # same auth strategy as the job itself (with --auth adc, the default oauth2 check would fail)
+            v = subprocess.run([*self._base(), "usage"], capture_output=True, text=True, timeout=60)
         except Exception as e:  # pragma: no cover - environment dependent
             return False, f"colab usage failed: {e}"
         if v.returncode != 0:

@@ -60,6 +60,23 @@ def test_colab_command_and_env_allowlist(tmp_path):
         JobSpec("bad", tmp_path / "job.py", env={"HF_TOKEN": "x"})
 
 
+def test_colab_available_uses_same_auth(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from edgecoder.compute import providers
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return sp.CompletedProcess(cmd, 0, stdout="balance ok", stderr="")
+
+    monkeypatch.setattr(providers.shutil, "which", lambda name: "/fake/colab")
+    monkeypatch.setattr(providers.subprocess, "run", fake_run)
+    ok, _ = ColabCLIProvider(ledger=ledger(tmp_path), auth="adc").available()
+    assert ok and calls == [["colab", "--auth", "adc", "usage"]]
+
+
 def test_local_provider_runs_and_logs(tmp_path):
     script = tmp_path / "job.py"
     script.write_text("print('ok')\n")

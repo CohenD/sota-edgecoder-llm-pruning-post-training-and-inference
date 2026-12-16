@@ -1,0 +1,29 @@
+# G001-pilot: 16 HumanEval+ problems x 3 variants (pipeline + throughput check before G001-main).
+# Derived from g001_task_eval_minicpm5.yaml; only datasets and variants differ. Use with --limit 16.
+experiment_id: G001-pilot
+model:
+  repo: openbmb/MiniCPM5-15B-A2.5B          # Apache-2.0; 160 routed + 1 shared, top-16, sigmoid + bias
+  revision: 060a32668a2363f99451509bac436c103e7c5268
+  # --smoke: tiny random model with the same architecture class (no weight download)
+  smoke_tokenizer: openbmb/MiniCPM5-15B-A2.5B
+  smoke_tokenizer_revision: 060a32668a2363f99451509bac436c103e7c5268
+  smoke_config_class: MiniCPM5MoeConfig
+  smoke_config: {hidden_size: 32, intermediate_size: 64, num_hidden_layers: 2, num_attention_heads: 4,
+                 num_key_value_heads: 2, head_dim: 8, moe_intermediate_size: 16, n_routed_experts: 16,
+                 num_experts_per_tok: 4, n_shared_experts: 1, max_position_embeddings: 4096}
+seed: 0
+datasets: [humaneval]                      # pilot: HumanEval+ only
+batch_size: 16
+max_new_tokens: 768
+union_ns: [1, 2, 4, 6, 8, 16, 32]
+keep_sets:                                  # per-layer masks from calib-split router mass
+  seq_len: 512
+  n_windows: 32
+  keep_fractions: [0.75, 0.5]
+  calib_sources:
+    agentic: [agentic_swe]
+    general: [prose_wiki, medical, legal]
+variants:                                   # pilot: one per code path (native, policy, keep-set mask)
+  native: {policy: native}
+  k8_drop:  {policy: fixed_k, params: {k: 8, renorm: false}}
+  agentic_keep0.5: {policy: native, keep_set: agentic_keep0.5}
