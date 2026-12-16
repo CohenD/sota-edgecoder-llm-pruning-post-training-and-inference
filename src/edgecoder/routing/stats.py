@@ -126,3 +126,19 @@ def union_curve_ragged(
         if count:
             out[n] = total / count
     return out
+
+
+def first_token_counts(indices: torch.Tensor, active: torch.Tensor, seq_len: int, n_experts: int) -> np.ndarray:
+    """How often each expert is selected at position 0 of each window (attention-sink position)."""
+    k = indices.shape[1]
+    idx = indices.long().view(-1, seq_len, k)[:, 0]
+    act = active.view(-1, seq_len, k)[:, 0]
+    return np.bincount(idx[act].numpy(), minlength=n_experts).astype(np.float64)
+
+
+def protected_prune_mask(score: np.ndarray, keep: int, protect: np.ndarray) -> torch.Tensor:
+    """Keep `keep` experts: all protected ones first (highest score first), then the rest by score."""
+    order = np.lexsort((-score, ~protect.astype(bool)))  # protected first, then descending score
+    mask = torch.zeros(len(score), dtype=torch.bool)
+    mask[torch.from_numpy(order[:keep].copy())] = True
+    return mask

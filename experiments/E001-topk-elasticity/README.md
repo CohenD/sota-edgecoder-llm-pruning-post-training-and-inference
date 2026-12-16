@@ -93,3 +93,14 @@ Recorded privately (`private/results/E001.md`) pending owner approval.
   normalization is held fixed?
 - **Pre-registered before any E001b output.** Prediction: the adaptive-vs-fixed difference stays
   within ±0.01 top-1 at matched cost.
+
+## E001c: keep-sets that protect attention-sink experts
+- **Config:** `configs/experiments/e001c_sink_protected_keepsets_gigachat_cpu.yaml`
+- **Run:** `python scripts/run_e001.py <config> --stages AC`
+- **Design:** keep-set construction always retains experts that the native model routes at the
+  window's first (attention-sink) position in ≥ 25% of the calibration windows. The rest of the
+  budget is filled by router mass, so the expert count is unchanged.
+- **Prior work:** experts tied to massive activations / attention sinks are disproportionately
+  important ("super experts", arXiv 2507.23279).
+- **Pre-registered before any E001c output.** Prediction: protected keep-sets of every
+  calibration source stay within +0.5 nats of native in their own calibration domains at 75%.

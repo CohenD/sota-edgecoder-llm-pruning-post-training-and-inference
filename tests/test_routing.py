@@ -146,3 +146,18 @@ def test_union_curve_ragged_matches_fixed_length():
                                 ns=(1, 2, 4, 8))
     for n in fixed:
         assert ragged[n] == pytest.approx(fixed[n])
+
+
+def test_protected_prune_mask_and_first_token_counts():
+    import numpy as np
+
+    from edgecoder.routing.stats import first_token_counts, protected_prune_mask
+
+    score = np.array([5.0, 4.0, 3.0, 2.0, 1.0, 0.5])
+    protect = np.array([False, False, False, False, True, False])
+    m = protected_prune_mask(score, 3, protect)
+    assert m.tolist() == [True, True, False, False, True, False]
+    idx = torch.tensor([[4, 1], [0, 2], [5, 1], [0, 3]], dtype=torch.int16)  # 2 windows of length 2
+    act = torch.ones(4, 2, dtype=torch.bool)
+    c = first_token_counts(idx, act, seq_len=2, n_experts=6)
+    assert c.tolist() == [0, 2, 0, 0, 1, 1]

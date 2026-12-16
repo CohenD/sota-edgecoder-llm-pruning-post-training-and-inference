@@ -82,7 +82,7 @@ def main():
     if a.smoke:
         cfg["domains"] = {d: {"calib": 2, "eval": 2} for d in list(cfg["domains"])[:3]}
         cfg["seq_len"] = 128
-        cfg["policies"] = {k: cfg["policies"][k] for k in ("native", "k2", "topp_0.8")}
+        cfg["policies"] = {k: v for k, v in cfg["policies"].items() if k in ("native", "k2", "topp_0.8")}
         cfg["pruning"]["keep_fractions"] = [0.5]
         cfg["pruning"]["calib_sources"] = {"agentic": ["agentic_swe"]}
     torch.manual_seed(cfg["seed"])
@@ -117,7 +117,7 @@ def main():
     # ---- stage A: calibration statistics -----------------------------------------------------
     if "A" not in a.stages:
         stats = torch.load(a.calib_stats, weights_only=False) if a.calib_stats else {"freq": {}, "mass": {}}
-        freq, mass = stats["freq"], stats["mass"]
+        freq, mass, first = stats["freq"], stats["mass"], stats.get("first", {})
     t0 = time.time()
     if "A" in a.stages:
         streamed_pass(sm, ctl, calib_ids, {"calib_native": (NativeTopK(), None)}, cfg["chunk_size"])
@@ -153,7 +153,9 @@ def main():
                      "experts_for_99pct_mean": float(np.mean([p["experts_for_99pct"] for p in per_layer])),
                      "per_layer": per_layer})
         run.log({"stage": "A", "domain_overlap": overlap, "secs": round(time.time() - t0, 1)})
-        torch.save({"freq": freq, "mass": mass}, run.dir / "calib_stats.pt")
+        first = {d: np.stack([rs.first_token_counts(r["indices"][tok_rows(sl)], r["active"][tok_rows(sl)], L, E)
+                              for r in recA.values()]) for d, sl in cs.items()}
+        torch.save({"freq": freq, "mass": mass, "first": first}, run.dir / "calib_stats.pt")
         ctl.reset_records()
 
     # ---- stage B: routing policies -------------------------------------------------------------
@@ -200,10 +202,19 @@ def main():
         pvariants = {}
         for src_name, src_doms in pc["calib_sources"].items():
             agg = sum(score[d] for d in src_doms)
+            # optionally protect experts routed at the window's first (attention-sink) position in at least
+            # `protect_first_token` (fraction) of the calibration windows of this source
+            thr = pc.get("protect_first_token")
+            n_win = sum(cfg["domains"][d]["calib"] for d in src_doms)
+            prot = (sum(first[d] for d in src_doms) / n_win >= thr) if thr else None
             for frac in pc["keep_fractions"]:
                 keep = round(E * frac)
-                masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
-                pvariants[f"prune_{src_name}_keep{frac}"] = (NativeTopK(), masks)
+                if prot is None:
+                    masks = {li: rs.prune_mask(agg[li], keep) for li in range(agg.shape[0])}
+                else:
+                    masks = {li: rs.protected_prune_mask(agg[li], keep, prot[li]) for li in range(agg.shape[0])}
+                tag = "_sinkprot" if prot is not None else ""
+                pvariants[f"prune_{src_name}_keep{frac}{tag}"] = (NativeTopK(), masks)
         hs = streamed_pass(sm, ctl, eval_ids, pvariants, cfg["chunk_size"])
         for name in pvariants:
             evaluate("C", name, hs[name], layer_records(ctl, name))

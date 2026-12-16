@@ -53,6 +53,7 @@ Ordered by relevance to the project; DeepSeek-V3/V4 and Qwen3-MoE results are fl
 **Additional verified ids, by topic:**
 
 *Pruning, merging and recovery*
+- Super Experts 2507.23279 ("Unveiling Super Experts in MoE LLMs"): a few experts drive massive activations / attention sinks; pruning them collapses the model
 - NAEE 2402.14800; MC-SMoE 2310.01334; HC-SMoE 2410.08589; Sub-MoE 2506.23266; REAM 2604.04356
 - MAN/MSAN "How to score experts" 2606.15716
 - MAESTRO 2607.08601. Its "trajectories" are cross-layer routing Markov chains, **not agentic traces**.

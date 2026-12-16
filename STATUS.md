@@ -26,6 +26,7 @@ privately (see CLAUDE.md)._
 - **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
   (`experiments/E001-topk-elasticity/`).
 - **E001b:** adaptive policies under drop semantics (same protocol).
+- **E001c:** keep-sets that protect attention-sink experts (same protocol).
 - **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
   (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
   (`src/edgecoder/runtime/mtp.py`).
