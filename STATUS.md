@@ -1,7 +1,22 @@
 # STATUS
 
-_Last updated: 2026-12-16 (session 1, expertise expansion). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-16 (session 1, night). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
+
+## Added 2026-12-16 (night)
+- **Storage tiers** design (`docs/infra/storage_tiers.md`): GitHub for code and notes, private
+  Hugging Face repos for versioned model artifacts (internal 800 GB cap), one dedicated Drive folder
+  for bulk artifacts (`drive.file` scope, no `drive.mount`), recipes instead of weights where possible.
+- **Artifact manifest + resumable Drive uploader** (`src/edgecoder/storage/`, stdlib, tested
+  offline against a fake server). Not yet used against real Drive.
+- **Second CPU proxy supported:** `openbmb/MiniCPM5-15B-A2.5B` (160 experts, top-16) runs through
+  the streamed executor (checkpoint-name alias fix, exact on a tiny model).
+- **G001 launcher** fixed for ADC-only Colab login; pilot config
+  `configs/experiments/g001_pilot_minicpm5.yaml`. Waiting on the owner's login; 0 CU spent.
+- Bash outbound guard rewrite: two independent review rounds; awaiting owner approval (uncommitted).
+
+## Next (public view)
+- G001 pilot after owner login. Owner: Drive OAuth client and HF token setup (see storage_tiers.md).
 
 ## Exists and is tested
 - **Architecture inventory** of DeepSeek-V4.1-Flash-1214 from its safetensors headers
