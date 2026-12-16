@@ -60,3 +60,21 @@ def test_streamed_variants_with_routing_policies(tiny_dir):
     hs = sm.run(ids, variants=policies, before_layer=before)
     torch.testing.assert_close(sm.logits(hs["native"]), ref_native, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(sm.logits(hs["k1"]), ref_k1, rtol=1e-5, atol=1e-5)
+
+
+def test_streamed_minicpm5_q_gate_alias(tmp_path):
+    """MiniCPM5 checkpoints store q_proj; the module is q_gate_proj (renamed at load by transformers)."""
+    if not hasattr(transformers, "MiniCPM5MoeConfig"):
+        pytest.skip("transformers without minicpm5_moe")
+    torch.manual_seed(0)
+    cfg = transformers.MiniCPM5MoeConfig(
+        vocab_size=128, hidden_size=64, intermediate_size=128, moe_intermediate_size=32, num_hidden_layers=3,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, n_routed_experts=16, num_experts_per_tok=4,
+        n_shared_experts=1, first_k_dense_replace=1, routed_scaling_factor=3.66)
+    model = transformers.AutoModelForCausalLM.from_config(cfg).to(torch.float32).eval()
+    model.save_pretrained(tmp_path)
+    ids = torch.randint(0, 128, (2, 7))
+    with torch.no_grad():
+        ref = model(ids).logits.float()
+    sm = StreamedCausalLM(tmp_path, dtype=torch.float32)
+    torch.testing.assert_close(sm.logits(sm.run(ids)["default"]), ref, rtol=1e-5, atol=1e-5)

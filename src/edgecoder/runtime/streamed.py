@@ -56,9 +56,18 @@ class CheckpointReader:
         return [k for k in self.weight_map if k.startswith(prefix)]
 
 
+# Module-name -> checkpoint-name renames that transformers applies at load time but a raw
+# checkpoint reader does not (e.g. MiniCPM5 stores q_proj; the model calls it q_gate_proj).
+_CKPT_ALIASES = ((".self_attn.q_gate_proj.", ".self_attn.q_proj."),)
+
+
 def _resolve_tensor(reader: CheckpointReader, name: str) -> torch.Tensor:
     if name in reader:
         return reader.get(name)
+    for model_part, ckpt_part in _CKPT_ALIASES:
+        alias = name.replace(model_part, ckpt_part)
+        if alias != name and alias in reader:
+            return reader.get(alias)
     m = _FUSED.match(name)
     if m:  # checkpoint stores experts individually: fuse as transformers' conversion does
         prefix, kind = m.group("prefix"), m.group("kind")
