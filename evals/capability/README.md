@@ -54,3 +54,7 @@ python scripts/skill_eval.py --tasks evals/capability/tasks.yaml grade --answers
 - **2026-12-16, stage 2 run 1:** the `injected` arm was not run. With every expected skill and
   its KB files inlined, the prompt was ~785 KB (~200k tokens), and stage 1 showed no difference
   between `on_demand` and `injected`. Stage 2 compares `closed` and `on_demand` only.
+- **2026-12-16, stage 2 grading (v1 -> v1.1):** R4's keyword alternatives missed a correct
+  phrasing ("bias added only for top-k selection; combine weights use the unbiased affinities")
+  used by both arms, and the synonyms "drops"/"rises" (all answers read by hand before the change); alternatives added. `skill_selection` now strips annotations such as
+  "deepseek-v41 (routing_math.md)" to the skill name. Applies to both arms equally.

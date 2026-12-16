@@ -48,10 +48,10 @@ tasks:
     grade:
       type: keywords
       all_of:
-        - ["decrease", "decreased", "lower", "reduce", "subtract"]
-        - ["increase", "increased", "raise", "add"]
+        - ["decrease", "decreased", "lower", "reduce", "subtract", "drops", "drop by"]
+        - ["increase", "increased", "raise", "add", "rises", "rise by"]
         - ["overload", "heavily loaded", "too many", "more than"]
-        - ["selection only", "only for selection", "only for routing", "only affects selection", "not the gating", "not used for the gating", "does not affect the gating", "doesn't affect the gating", "not affect the combine", "not the combine", "only used for top-k"]
+        - ["selection only", "only for selection", "only for routing", "only affects selection", "not the gating", "not used for the gating", "does not affect the gating", "doesn't affect the gating", "not affect the combine", "not the combine", "only used for top-k", "only for top-k selection", "only to choose the top-k", "only to select the top-k", "unbiased affinities", "original affinities", "original, unbiased"]
     source: "DeepSeek-V3 arXiv 2412.19437 §2.1.2 (Auxiliary-Loss-Free Load Balancing)"
   # ---------------------------------------------------------------- wrong assumptions
   - id: W1

@@ -317,7 +317,9 @@ def skill_selection(tasks: list[Task], answers: list[dict]) -> dict:
     for t in tasks:
         if not t.skills_expected:
             continue
-        read = set((by_id.get(t.id) or {}).get("skills_read") or [])
+        raw = (by_id.get(t.id) or {}).get("skills_read") or []
+        # Agents annotate names ("deepseek-v41 (routing_math.md)"); keep the skill name only.
+        read = {re.split(r"[\s(]", str(x).strip(), maxsplit=1)[0] for x in raw if str(x).strip()}
         exp = set(t.skills_expected)
         tp += len(read & exp)
         fp += len(read - exp)
