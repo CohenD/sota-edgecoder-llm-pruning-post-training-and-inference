@@ -6,14 +6,14 @@ out at `./private` (ignored by the public repo as `/private` and `/private/`), w
 history.
 
 ## Owner setup (once)
-1. On GitHub, create an **empty private** repository `CohenD/sota-edgecoder-private` (no README).
+1. On GitHub, create an **empty private** repository `CohenD/Edgecoder-Private` (no README).
    A different name works if you set `EDGECODER_PRIVATE_REPO=owner/name` as an environment
    variable.
 2. Give the Claude GitHub App access to it: github.com → Settings → Applications → Installed
-   GitHub Apps → Claude → Repository access → add `sota-edgecoder-private`. If the repo is
+   GitHub Apps → Claude → Repository access → add `Edgecoder-Private`. If the repo is
    still not visible, reconnect GitHub in claude.ai (Settings → Connectors → GitHub).
 3. In claude.ai Code, open the "pruner" environment → Repositories → add
-   `CohenD/sota-edgecoder-private`, so that every new session has access without asking again.
+   `CohenD/Edgecoder-Private`, so that every new session has access without asking again.
 
 No token, key or password is involved: git and `gh` use the session's platform credentials.
 

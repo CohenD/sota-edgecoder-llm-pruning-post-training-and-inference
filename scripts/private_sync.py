@@ -40,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIV = ROOT / "private"
-DEFAULT_REPO = "CohenD/sota-edgecoder-private"
+DEFAULT_REPO = "CohenD/Edgecoder-Private"
 BRANCH = "main"
 MAX_FILE_BYTES = 20 * 1024 * 1024
 BLOCKED_SUFFIXES = {
@@ -254,6 +254,16 @@ def cmd_push(repo: str, message: str | None) -> None:
     verify()
 
 
+def managed_clone(repo: str) -> Path | None:
+    """The platform-managed checkout of the private repo (e.g. /home/user/edgecoder-private)."""
+    cand = ROOT.parent / repo.split("/", 1)[1].lower()
+    if (cand / ".git").exists():
+        url = git("remote", "get-url", "origin", cwd=cand, check=False)
+        if norm(url) == norm(remote_url(repo)):
+            return cand
+    return None
+
+
 def cmd_ensure(repo: str) -> int:
     """Session start: make private/ a verified checkout and pull. Never fails the session."""
     try:
@@ -261,6 +271,16 @@ def cmd_ensure(repo: str) -> int:
             cmd_pull(repo)
         elif PRIV.exists() and any(PRIV.iterdir()):
             cmd_bootstrap(repo)
+        elif managed_clone(repo):
+            # The platform clones an attached repository next to this one; reuse that checkout.
+            check_public_side()
+            confirm_private(repo)
+            if PRIV.exists():
+                PRIV.rmdir()  # empty directory only
+            PRIV.symlink_to(managed_clone(repo))
+            check_private_remote(repo)
+            cmd_pull(repo)
+            print(f"private/ -> {managed_clone(repo)} ({repo})")
         else:
             check_public_side()
             confirm_private(repo)
