@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-16 (session 1, tooling update). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-16 (session 1, expertise expansion). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
 
 ## Exists and is tested
@@ -22,35 +22,49 @@ privately (see CLAUDE.md)._
   `scripts/launch_job.py`.
 - **Agent infrastructure:** `CLAUDE.md`, `AGENTS.md`, 12 specialist agents (including
   `deepseek-architect` and `methodologist`), 11 in-house workflow skills.
-- **Vetted third-party skills:** 13 installed and 21 catalogued from 7 security-reviewed repos,
+- **Vetted third-party skills:** 13 installed and ~95 catalogued (73 added for breadth, flawed ones
+  with ERRATA notes; `third_party/skills/CATALOG_INDEX.md`, `ERRATA.md`) from 7 security-reviewed repos,
   pinned and patched through `third_party/skills/manifest.yaml` (`scripts/vendor_skills.py
   --check` detects drift). Review summary: `third_party/skills/README.md`.
 - **Research MCP servers** (`.mcp.json`): Hugging Face, arXiv (`arxiv-mcp-server` 0.8.2),
   DeepWiki, all verified with live calls in a cloud session. CLI fallback `edgecoder-mcp`.
   A `PreToolUse` outbound guard enforces the data-exposure policy (`docs/infra/research_tools.md`).
 - **Skill-efficacy harness** (`evals/skill_efficacy/`): pre-registered three-arm protocol,
-  16 tasks with verified keys, deterministic grader. The pilot has not been run yet.
+  16 tasks with verified keys, deterministic grader (v1.1, deviation logged). Stage-1 pilot run;
+  results private. **Capability assessment** (`evals/capability/`): 26 public tasks (derivation,
+  wrong assumptions, calculations, implement-from-paper with hidden tests, debugging, statistics,
+  critique) plus private design tasks; not yet run.
+- **Knowledge base** (`docs/kb/`): DeepSeek-V4.1 KB 1.1.0 (15 files, independently verified:
+  448 claims checked, 9 corrected); architecture cards for 14 other MoE/hybrid families plus
+  alternatives; method references for training and inference. Index skills `deepseek-v41`,
+  `model-architectures`, `ml-methods-kb`. Coverage map: `docs/research/competency_matrix.md`.
+- **Literature search** without keys: `python -m edgecoder.litsearch` (OpenAlex, Semantic
+  Scholar), behind the outbound guard (`docs/infra/literature_sources.md`).
+- **Private research storage:** separate private repo checked out at `./private`, synced by
+  `scripts/private_sync.py` (verifies private visibility before any transfer, verifies the push).
+  Git hooks and CI keep `private/` out of this repo (`docs/infra/private_storage.md`).
+- **Outbound protections:** MCP/web guard, Bash guard, no-network sandbox for untrusted code
+  (`scripts/sandbox_run.sh`); threat model in `docs/infra/outbound_threat_model.md`.
 - **Cloud environment setup script** saved to the owner's environment. It installs the CPU-torch
   venv, Colab CLI 0.8.1 and the arXiv MCP server, and is unproven until a fresh container
   builds with it.
 
 ## In progress
-- **DeepSeek-V4.1 knowledge base** (`docs/kb/deepseek-v41/`, not yet published): 15 source-cited
-  reference files are drafted. They are awaiting an independent citation check before publication
-  and before the `deepseek-v41` skill is written.
+- Compression method references (`docs/kb/methods/compression/`).
+- E001c rerun on the CPU proxy (log `runs/logs/e001c.log`, run dir `runs/E001c/20261216T113503`).
 
-## Paused (CPU proxy, 0 CU; results kept private)
+## Research experiments (CPU proxy, 0 CU; results kept private)
 - **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
   (`experiments/E001-topk-elasticity/`).
-- **E001b:** adaptive policies under drop semantics (same protocol).
-- **E001c:** keep-sets that protect attention-sink experts (same protocol).
+- **E001b:** adaptive policies under drop semantics (stopped partway; rerun pending).
+- **E001c:** keep-sets that protect attention-sink experts (running).
 - **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
   (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
   (`src/edgecoder/runtime/mtp.py`).
 
 ## Next
-0. Verify and publish the DeepSeek KB, write the `deepseek-v41` skill, then run the
-   skill-efficacy pilot.
+0. Run stage 2 of the capability assessment once the compression references are published;
+   act on its decision rule, then stop infrastructure work.
 1. Finish the E001 analysis. Decide which flagship-relevant quantities need GPU measurement.
 2. First GPU experiment on a single-GPU MoE proxy, with task metrics, once the owner approves a
    budget.
@@ -61,4 +75,10 @@ privately (see CLAUDE.md)._
 - **Approve a GPU compute budget** (CU cap, accelerator list, per-job cap). Without it, paid
   jobs are refused by design.
 - **Choose a Colab authentication route** (`docs/infra/compute_providers.md`).
-- **Decide on durable private storage** for unpublished results (ADR-0002).
+- **Add `CohenD/Edgecoder-Private` to the "pruner" environment's Repositories** so new sessions
+  get it automatically.
+- **Approve the `.claude/settings.json` hook registration** (session-start pull, end-of-turn
+  autosave, Bash guard, telemetry opt-outs).
+- **Consider restricting the environment network** to an allowlist
+  (`docs/infra/outbound_threat_model.md`).
+- Optional: OpenReview account (reviews) and OpenAlex key, as environment secrets only.
