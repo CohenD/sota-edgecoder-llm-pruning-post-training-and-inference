@@ -1,6 +1,6 @@
 ---
 name: data-curation
-description: Builds calibration/evaluation corpora: agentic coding trajectories, code, controls; pins revisions; checks licenses and contamination.
+description: "Builds calibration/evaluation corpora: agentic coding trajectories, code, controls; pins revisions; checks licenses and contamination."
 tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: quant-specdec
-description: Mixed-precision quantization and speculative decoding (DSpark/MTP): bit allocation, quality-vs-bits curves, acceptance-length measurement, interaction with pruning and active-k.
+description: "Mixed-precision quantization and speculative decoding (DSpark/MTP): bit allocation, quality-vs-bits curves, acceptance-length measurement, interaction with pruning and active-k."
 tools: Read, Grep, Glob, Write, Edit, Bash
 skills:
   - quant-eval

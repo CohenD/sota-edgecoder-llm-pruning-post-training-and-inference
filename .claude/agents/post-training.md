@@ -1,6 +1,6 @@
 ---
 name: post-training
-description: Recovery training after compression: router-only calibration, LoRA healing, logit distillation from the unpruned teacher, trajectory-based SFT. Use for any training run.
+description: "Recovery training after compression: router-only calibration, LoRA healing, logit distillation from the unpruned teacher, trajectory-based SFT. Use for any training run."
 tools: Read, Grep, Glob, Write, Edit, Bash
 ---
 

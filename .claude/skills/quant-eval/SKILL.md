@@ -1,6 +1,6 @@
 ---
 name: quant-eval
-description: Evaluate a quantization or mixed-precision configuration: effective bits including scales, quality vs native on held-out code, memory and bandwidth impact.
+description: "Evaluate a quantization or mixed-precision configuration: effective bits including scales, quality vs native on held-out code, memory and bandwidth impact."
 ---
 
 # quant-eval

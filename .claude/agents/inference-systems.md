@@ -1,6 +1,6 @@
 ---
 name: inference-systems
-description: Runtime and systems work: MLX/llama.cpp/vLLM/SGLang integration, kernels, expert residency and offload, KV cache, Engram placement, multi-agent scheduling, and the feasibility model. Use for performance modelling or measurement.
+description: "Runtime and systems work: MLX/llama.cpp/vLLM/SGLang integration, kernels, expert residency and offload, KV cache, Engram placement, multi-agent scheduling, and the feasibility model. Use for performance modelling or measurement."
 tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch
 skills:
   - feasibility-estimate

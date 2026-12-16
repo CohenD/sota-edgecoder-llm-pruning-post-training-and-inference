@@ -1,6 +1,6 @@
 ---
 name: benchmark-eval
-description: Runs coding benchmarks and statistics: HumanEval+/MBPP+, LiveCodeBench, SWE-bench Verified/Lite, Terminal-Bench; isolated execution; confidence intervals.
+description: "Runs coding benchmarks and statistics: HumanEval+/MBPP+, LiveCodeBench, SWE-bench Verified/Lite, Terminal-Bench; isolated execution; confidence intervals."
 tools: Read, Grep, Glob, Write, Edit, Bash
 skills:
   - benchmark-run

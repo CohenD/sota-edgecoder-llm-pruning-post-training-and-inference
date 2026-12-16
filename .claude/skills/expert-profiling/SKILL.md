@@ -1,6 +1,6 @@
 ---
 name: expert-profiling
-description: Profile MoE routing on a model: per-domain expert frequency/mass, expert-union growth, temporal locality, domain overlap. Use to calibrate pruning/residency and the feasibility model's locality parameter.
+description: "Profile MoE routing on a model: per-domain expert frequency/mass, expert-union growth, temporal locality, domain overlap. Use to calibrate pruning/residency and the feasibility model's locality parameter."
 ---
 
 # expert-profiling

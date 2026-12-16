@@ -1,6 +1,6 @@
 ---
 name: adaptive-routing
-description: Implements and evaluates routing policies: fixed/top-p/threshold/entropy active-k, runtime modes (Fast/Balanced/Max), router calibration. Use for anything that changes how many or which experts a token uses at inference.
+description: "Implements and evaluates routing policies: fixed/top-p/threshold/entropy active-k, runtime modes (Fast/Balanced/Max), router calibration. Use for anything that changes how many or which experts a token uses at inference."
 tools: Read, Grep, Glob, Write, Edit, Bash
 skills:
   - routing-experiment

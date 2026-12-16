@@ -1,6 +1,6 @@
 ---
 name: result-interpretation
-description: Turn raw run outputs into a reproducible, honest result: ablations, statistics, threats to validity, negative results. Use after every experiment and before any decision.
+description: "Turn raw run outputs into a reproducible, honest result: ablations, statistics, threats to validity, negative results. Use after every experiment and before any decision."
 ---
 
 # result-interpretation
