@@ -50,12 +50,13 @@ privately (see CLAUDE.md)._
   builds with it.
 
 ## In progress
-- E001b rerun on the CPU proxy (log `runs/logs/e001b.log`).
+- Offline analysis of E002 + union data (0 CU).
 
 ## Research experiments (CPU proxy, 0 CU; results kept private)
 - **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
   (`experiments/E001-topk-elasticity/`).
-- **E001b:** adaptive policies under drop semantics (rerun in progress).
+- **E001b:** adaptive policies under drop semantics (done: `runs/E001b/20261216T153131`).
+- **E003:** keep-set criterion comparison (done, private protocol: `runs/E003/20261216T163215`).
 - **E001c:** keep-sets that protect attention-sink experts (done: `runs/E001c/20261216T113503`).
 - **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
   (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
