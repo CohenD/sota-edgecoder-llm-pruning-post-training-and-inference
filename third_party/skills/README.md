@@ -82,6 +82,19 @@ Pinned links for reference only (not vendored). Verify against upstream before r
 All of these are at
 https://github.com/Orchestra-Research/AI-research-SKILLs/tree/773a52944ba4747a18bd4ae9ade53fff041adcbc.
 
+### Breadth expansion (2026-12-16)
+73 more catalog skills were added for breadth: Orchestra core topics (MoE training, pruning,
+distillation, speculative decoding, quantization, inference engines, PEFT, RL post-training,
+distributed training, interpretability, alternative architectures, tokenization, data, paper
+writing), K-Dense scientific methods, NVIDIA MoE/perf/kernel skills and HF trackio (local mode).
+Policy: a technically flawed skill may enter the **catalog** with a precise ERRATA banner and note
+(correction + primary source) because knowing the alternatives helps ideation and critique; a
+dangerous one (egress, pipe-to-shell, permission bypass, executing model output on the host) is
+rejected or patched. Quality grades and when to read each skill: [CATALOG_INDEX.md](CATALOG_INDEX.md).
+Line-level corrections with sources: [ERRATA.md](ERRATA.md). Rejections: [REJECTED.md](REJECTED.md).
+For verified method facts prefer `docs/kb/methods/` (skill `ml-methods-kb`); the catalog adds
+tooling and practice, not ground truth.
+
 ## Gaps no external repo filled (built in-house)
 
 - DeepSeek-V4.1 architecture: `deepseek-v41` skill and KB.

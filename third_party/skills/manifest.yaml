@@ -7,6 +7,7 @@
 # The security and relevance review behind each choice is summarised in third_party/skills/README.md.
 
 sources:
+
   - id: kdense
     repo: https://github.com/K-Dense-AI/scientific-agent-skills
     clone_dir: K-Dense-AI__scientific-agent-skills
@@ -82,6 +83,59 @@ sources:
           - >-
             Query strings must never contain unpublished hypotheses, results or draft text. Prefer
             the arxiv / huggingface MCP servers and the literature-review skill.
+      - path: skills/scientific-writing
+        patch_summary: removed self-citation section and compatibility key
+        drop_keys: [compatibility]
+        notes:
+          - >-
+            Drafts of unpublished work stay in `private/` until publication-prep. Do not paste draft text into external tools or search queries.
+      - path: skills/citation-management
+        patch_summary: removed self-citation section, allowed-tools and compatibility key; Google Scholar scraping and script reference dropped
+        drop_keys: [compatibility]
+        exclude: [references/google_scholar_search.md, references/script_reference.md]
+        notes:
+          - >-
+            Bundled scripts were not vendored, and the Google Scholar scraping reference was dropped. Search through the arxiv / huggingface MCP
+            servers or the literature-review skill.
+          - >-
+            "Phase 2.5 ... (MANDATORY)" web enrichment is optional here. Queries to OpenAlex, Crossref, PubMed or the web carry public
+            identifiers only (DOI, arXiv id, title of a published paper), never draft text or unpublished claims. No API keys are needed or
+            requested.
+      - path: skills/scientific-brainstorming
+        patch_summary: removed self-citation section and compatibility key
+        drop_keys: [compatibility]
+        notes:
+          - >-
+            Brainstorm output about this project is unpublished research: write it under `private/`. Complements the catalog entry
+            brainstorming-research-ideas and the installed hypothesis-generation skill.
+      - path: skills/scholar-evaluation
+        patch_summary: removed self-citation section, allowed-tools and compatibility key
+        drop_keys: [compatibility]
+        notes:
+          - >-
+            For reviewing a paper or claim, not for scoring people. Pair with rigor-review for experiment write-ups.
+      - path: skills/statsmodels
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - >-
+            Pin statsmodels in the experiment environment and check the API against it. Test choice for paired benchmark data:
+            statistical-analysis and result-interpretation.
+      - path: skills/pymc
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - "Bayesian alternative for small-n comparisons; report priors and convergence diagnostics (R-hat, ESS) with any posterior."
+      - path: skills/sympy
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - "Use for checking derivations (byte counts, FLOP formulas, closed-form bounds) before they enter a write-up; label results INFERRED with the expression shown."
+      - path: skills/pymoo
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - "Multi-objective search (e.g. quality vs bytes vs latency Pareto fronts). Report the evaluation budget and seeds; do not tune on the held-out evaluation set."
+      - path: skills/exploratory-data-analysis
+        patch_summary: removed self-citation section and allowed-tools
+        notes:
+          - "Bundled CLIs were not vendored. Most format references are for other sciences; the tabular and general-format parts apply to run outputs."
 
   - id: orchestra
     repo: https://github.com/Orchestra-Research/AI-research-SKILLs
@@ -138,6 +192,421 @@ sources:
     catalog:
       - path: 21-research-ideation/brainstorming-research-ideas
         patch_summary: none (md-only copy)
+      - path: 19-emerging-techniques/moe-training
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# MoE Training: Mixture of Experts", "# MoE Training: Mixture of Experts\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L20, L411-413: Mixtral is 47B total / 13B active, not "8x7B" / "2x7B" arithmetic. Only the FFN
+            blocks are replicated (arXiv:2401.04088 abstract, §2.1). (2) L331-336: Mixtral experts are SwiGLU (w1, w2, w3), not a 2-layer SiLU
+            MLP (2401.04088 §2.1; the skill's own references/architectures.md:141-143). (3) L209-211: router z-loss penalises large router
+            logits for stability; it is not an entropy term (ST-MoE arXiv:2202.08906 Eq. 5). (4) L220-271: DeepSpeed MoE is built in code with
+            `deepspeed.moe.layer.MoE(hidden_size, expert, num_experts, ep_size, k, use_residual)` and `create_moe_param_groups`, not with a
+            "moe" ds_config block (https://www.deepspeed.ai/tutorials/mixture-of-experts/). (5) references/architectures.md:292-306 and L220:
+            DeepSeek-V3 uses sigmoid affinities normalised over the selected experts. Its bias b_i only affects top-k selection and is updated
+            by +/-gamma outside backprop, with a small sequence-wise balance loss. V3 has 1 shared + 256 routed experts, top-8, and at most 4
+            nodes per token (arXiv:2412.19437 §2.1.2 Eqs. 12-20, §4.2). So L197 "e.g. 2 shared" and the L383 table row are wrong for V3. (6)
+            references/architectures.md:241-286: MLA omits the decoupled RoPE key and query compression. Only c^KV and k^R are cached
+            (2412.19437 §2.1.1 Eqs. 1-11). (7) L137 "k=1 or k=2" is outdated (V3 uses top-8). (8) L486-509 pass a tensor index to `load_expert`
+            (INFERRED bug). (9) Unsourced: the "3-6x lower" LR (L433-441) and every throughput number in references/inference.md. UNVERIFIED:
+            expert-choice "no token dropping" (architectures.md:425), Switch-C active parameters (L316).
+          - "For this repo's flagship, the deepseek-v41 skill is authoritative on router math and shapes."
+      - path: 19-emerging-techniques/model-pruning
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# Model Pruning: Compressing LLMs", "# Model Pruning: Compressing LLMs\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L82, L112 (also references/wanda.md:20-24, 81, 115): the Wanda score is |W_ij| * ||X_j||_2, an L2
+            norm over all calibration tokens, and weights are compared within each output row. It is not a global torch.quantile over mean |X|
+            (arXiv:2306.11695 §3; wanda@8e8fc87 lib/layerwrapper.py:35, lib/prune.py:166, 176, 199). (2) L134-152: there is no model-level
+            SparseGPT API. The reference code is a per-layer `SparseGPT(layer)` with `add_batch()` and `fasterprune(sparsity, prunen, prunem,
+            blocksize, percdamp)` (sparsegpt@147d215 sparsegpt.py:17-19, 32, 48). L37 `pip install -e .` fails because that repo has no setup.py
+            or pyproject. (3) L223: the SparseGPT saliency is w^2 / [H^-1]_jj^2, from the inverse-Hessian Cholesky factor, not w^2 / diag(H)
+            (sparsegpt.py:96). (4) L16, L418-438, L475-485: "<1% loss at 50%" is contradicted. For LLaMA-7B, mean zero-shot accuracy goes from
+            dense 59.99 to Wanda 54.21 / SparseGPT 54.94 (Wanda Table 2). WikiText ppl goes from 5.68 to 7.26 / 7.22, and to 11.53 / 11.00 at
+            2:4 (Table 3). The tables in references/wanda.md:188-211 do not match the paper. (5) L197, L240, L482: the 2:4 speed-up is
+            1.54-1.63x for matmuls (LLaMA-65B) and 1.24x end-to-end (LLaMA-7B), not 2x (2306.11695 §4.3 Table 5). (6) L415 subtracts two dicts
+            (INFERRED bug).
+          - "MoE expert pruning is not covered; see routing-experiment and expert-profiling."
+      - path: 19-emerging-techniques/knowledge-distillation
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# Knowledge Distillation: Compressing LLMs", "# Knowledge Distillation: Compressing LLMs\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L118-132, L148-151, L222-230: forward and reverse KL are swapped. Reverse KL is KL[q_theta || p]
+            with samples drawn from the student; it is mode-seeking and optimised by policy gradient. Forward KL[p || q_theta] is mass-covering
+            (MiniLLM arXiv:2306.08543 §2.1 Eq. 1). The L130 code computes teacher-to-student cross entropy, which is forward KL up to a
+            constant. (2) L208: the comment says KL(student || teacher), but the code computes KL(teacher || student). (3) L80, L343:
+            `F.kl_div(..., reduction='batchmean')` on (B, T, V) logits divides by B only and counts padding tokens. PyTorch: "batchmean divides
+            only by the batch size" (torch 2.15.0 torch/nn/functional.py:3425, 3459); the padding effect is INFERRED. (4) L330: a `compute_loss`
+            without `num_items_in_batch` breaks with current Trainer, which passes that argument (transformers@c809674
+            src/transformers/trainer.py:2131; INFERRED TypeError). (5) L195: softmax([3,2,1]/4) = [0.419, 0.326, 0.254] (INFERRED arithmetic).
+            (6) Missing: TRL's on-policy `DistillationTrainer` (trl@b292ec4 trl/trainer/distillation_trainer.py:239; generalised JSD,
+            arXiv:2306.13649) and `trl.experimental.gkd.GKDTrainer` (trl/experimental/gkd/gkd_trainer.py:54). (7) The size-ratio rules at
+            L410-415 are unsourced.
+      - path: 19-emerging-techniques/speculative-decoding
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# Speculative Decoding: Accelerating LLM Inference", "# Speculative Decoding: Accelerating LLM Inference\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L436-441: vLLM no longer accepts `speculative_model=`, `num_speculative_tokens=` or
+            `use_v2_block_manager=`. Use `speculative_config={"method": ..., "model": ..., "num_speculative_tokens": N}` or
+            `--speculative-config '<json>'` (vllm@2bb0055 vllm/engine/arg_utils.py:1950-1961; methods and fields in
+            vllm/config/speculative.py:113-123, 450-462). (2) L149-176: on rejection the sampler must resample from norm(max(0, p - q)), and
+            must draw a bonus token when all gamma drafts are accepted. Without both, the target distribution is not preserved. Expected tokens
+            per step are (1 - alpha^(gamma+1)) / (1 - alpha) (arXiv:2211.17192 §2.3, App. A.1, Eq. 1). (3) L117-140, L246-271: the
+            `LookaheadDecoding` class is fabricated. The real API is `pip install lade`, `import lade; lade.augment_all();
+            lade.config_lade(LEVEL=5, WINDOW_SIZE=7, GUESS_SET_SIZE=7, DEBUG=0)`, LLaMA only (README of hao-ai-lab/LookaheadDecoding). So L276
+            "works with any model" is wrong. (4) L192-196, L304-325: Medusa head k predicts token t+k+1 and is a residual SiLU block whose W2 is
+            initialised from the LM head (arXiv:2401.10774 §2.1.1). The bare-Linear heads with an i+1 target duplicate the LM head. (5) L203,
+            L283: the Medusa-2 speed-up is 2.3-2.8x (v3 abstract). Typical acceptance gives "similar generation quality", which is not lossless,
+            so "Quality loss: none" is wrong for that mode. (6) L336-348: Medusa heads as `assistant_model` is invalid (INFERRED: HF assisted
+            generation needs a full causal LM). (7) L463 links a missing references/draft_model.md. EAGLE and MTP are not covered.
+          - "For DeepSeek-V4.1's draft head, use the deepseek-v41 skill; jetson-speculative-decoding (catalog) covers EAGLE-3 serving recipes."
+      - path: 19-emerging-techniques/long-context
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# Long Context: Extending Transformer Context Windows", "# Long Context: Extending Transformer Context Windows\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L141, L148: Llama 2's context is 4k (Llama 1 was 2k) (arXiv:2307.09288 Table 1). (2) L146-158,
+            L349, L454, L458: current transformers stores RoPE settings in `config.rope_parameters` with a `rope_type` key. A legacy
+            `rope_scaling` dict, including the old "type" key, is still accepted when the config is built (transformers@c809674
+            src/transformers/modeling_rope_utils.py:793-794, 1156). Set it on the config before `from_pretrained(..., config=cfg)`. RoPE buffers
+            are built when the module is constructed (L52-66), so editing the config after loading has no effect (INFERRED). (3)
+            references/rope.md:308: `"type": "ntk"` is not a valid type. Valid scaling types are linear, dynamic, yarn, longrope, llama3 and
+            proportional (modeling_rope_utils.py:686-693). (4) L223-225, L255: ALiBi was trained at 1024 and shown to extrapolate to 2048 (11%
+            faster and 11% less memory than a sinusoidal model trained at 2048). It is not "unlimited" (arXiv:2108.12409 abstract). UNVERIFIED:
+            PI "600x better stability" (L247, likely a bound ratio) and "RoPE enables length extrapolation" (L168).
+          - "references/fine_tuning.md:543-560 uploads with HfApi.upload_folder: Hub uploads only via publication-prep with owner approval."
+      - path: 19-emerging-techniques/model-merging
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# Model Merging: Combining Pre-trained Models", "# Model Merging: Combining Pre-trained Models\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L292-308: `merge_method: moe` does not exist. MoE assembly is a separate `mergekit-moe` CLI whose
+            config has `base_model`, `gate_mode` (hidden | cheap_embed | random) and `experts` entries with `source_model` and
+            `positive_prompts` (mergekit@add55c0 pyproject.toml:46, docs/moe.md:1-27; no "moe" in mergekit/merge_methods/registry.py). (2) L64:
+            `python -m transformers.models.auto` is not a CLI (INFERRED: the package has no __main__). (3) L18 "+5-10%" is unsourced. Verified
+            correct: tokenizer `source: union` (mergekit/tokenizer/config.py:38).
+      - path: 10-optimization/gptq
+        patch_summary: md-only copy; errata banner and notes (stale library)
+        replace:
+          - ["# GPTQ (Generative Pre-trained Transformer Quantization)", "# GPTQ (Generative Pre-trained Transformer Quantization)\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) The whole skill uses `auto_gptq` (L39-55, L79, L151, L203-207). AutoGPTQ was archived on
+            2025-04-11 with the notice "unmaintained - we suggest using GPTQModel" (https://github.com/AutoGPTQ/AutoGPTQ). transformers' GPTQ
+            integration now requires `gptqmodel` (transformers@c809674 src/transformers/quantizers/quantizer_gptq.py:42-72). (2) The perf and
+            accuracy numbers at L162-196 are unsourced. For the algorithm itself, read the GPTQ paper.
+          - "Effective-bits accounting (scales, zeros, group size) and quality checks: quant-eval."
+      - path: 10-optimization/awq
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# AWQ (Activation-aware Weight Quantization)", "# AWQ (Activation-aware Weight Quantization)\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L142-144, L158-160, L294: `AwqConfig(version="marlin" | "exllama")` is wrong. In
+            transformers@c809674 `version` is a legacy alias of `format`, whose values are gemm, gemv, gemv_fast and llm-awq. The kernel is
+            chosen with `backend=` (marlin, exllama_v2, exllama_v1, gemm, machete, ...) (src/transformers/utils/quantization_config.py:72-92,
+            827-831). (2) Its deprecation note (L297-300) is correct: AutoAWQ is archived and points users to vLLM llm-compressor
+            (https://github.com/casper-hansen/AutoAWQ). (3) The accuracy table at L106 is unsourced.
+      - path: 10-optimization/hqq
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# HQQ - Half-Quadratic Quantization", "# HQQ - Half-Quadratic Quantization\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L44-48: `pip install hqq[torch|torchao|bitblas|marlin]` refers to extras that do not exist
+            (hqq@a658cda setup.py / pyproject define none). (2) L156-169: `HQQLinear.set_backend` accepts only HQQBackend.PYTORCH,
+            PYTORCH_COMPILE and ATEN (hqq/core/quantize.py:274-283). Fused kernels go through `hqq.utils.patching.prepare_for_inference(model,
+            backend="gemlite" | "torchao_int4")` (Readme.md:128-150), and ATEN supports only axis=0 (Readme.md:135-137). (3) L61, L107: `axis`
+            is the axis along which grouping is done. axis=0 gives better quality, but some fast inference paths need axis=1 (Readme.md:31).
+      - path: 10-optimization/bitsandbytes
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# bitsandbytes - LLM Quantization", "# bitsandbytes - LLM Quantization\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L86 "24 GB: 70B 4-bit" contradicts the skill's own formula (L71): 70e9 x 0.5 B = 35 GB for the
+            weights alone (INFERRED). QLoRA reports 65B fine-tuning on one 48 GB GPU (arXiv:2305.14314 abstract). (2) L15 "<1% loss" is
+            unsourced.
+      - path: 10-optimization/flash-attention
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# Flash Attention - Fast Memory-Efficient Attention", "# Flash Attention - Fast Memory-Efficient Attention\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L83, L100: `torch.backends.cuda.sdp_kernel()` is deprecated in favour of
+            `torch.nn.attention.sdpa_kernel()` (torch 2.15.0 torch/backends/cuda/__init__.py:677-685, FutureWarning). (2) L249-250: `pip install
+            flash-attn` does not give FP8. FlashAttention-3 (Hopper only, CUDA >= 12.3, beta, FP8 forward) is built from `hopper/` and imported
+            as `flash_attn_3` (README of Dao-AILab/flash-attention). FA2 supports Ampere, Ada and Hopper, not Turing.
+      - path: 10-optimization/gguf
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# GGUF - Quantization Format for llama.cpp", "# GGUF - Quantization Format for llama.cpp\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) `make` builds no longer work (SKILL.md L47-53, L301, L318, L331;
+            references/advanced-usage.md:487-495; troubleshooting.md:27, 363-364): the Makefile stops with "The Makefile build has been replaced
+            by CMake". Build with `cmake -B build && cmake --build build --config Release`, add `-DGGML_CUDA=ON` for CUDA; Metal is on by
+            default on macOS (llama.cpp@e24105d Makefile:1-10, docs/build.md:39-40, 160-161, 198). (2) The bits-per-weight table at L102-112
+            understates the formats. Per-block bpw is Q8_0 8.5, Q6_K 6.5625, Q5_K 5.5, Q4_K 4.5, Q3_K 3.4375, Q2_K 2.625, IQ4_XS 4.25
+            (tools/quantize/quantize.cpp:572-590; block layouts in ggml/src/ggml-common.h). The _S / _M / _L presets mix tensor types; Q4_K_M is
+            "4.58G, +0.1754 ppl @ Llama-3-8B" (quantize.cpp:66). (3) L397 `--mmap` does not exist. Loading is `-lm/--load-mode
+            auto|none|mmap|mlock|mmap+mlock|dio`, default auto (common/arg.cpp:2677-2694). (4) references/advanced-usage.md:8-14: `--draft` /
+            `--draft-n` were removed. Use `--spec-draft-n-max`; `-md` is an alias of `--spec-draft-model` (arg.cpp:4242, 4368, 4514-4517). (5)
+            Missing: MoE expert offload with `-ot/--override-tensor`, `--cpu-moe` and `--n-cpu-moe N` (arg.cpp:2741-2754). (6) TheBloke repo
+            names and the perf tables are unsourced or stale.
+      - path: 10-optimization/ml-training-recipes
+        patch_summary: md-only copy; local notes
+        notes:
+          - >-
+            Spot-checked only (danger scan, no line-level verification). references/experiment-loop.md keeps or discards a change (`git reset
+            --hard`) on a single raw validation improvement. In this repo, decisions need a pre-declared margin and paired statistics
+            (result-interpretation, benchmark-run), and agents do not commit or reset unless asked.
+      - path: 12-inference-serving/llama-cpp
+        patch_summary: md-only copy; errata banner and notes (major errors)
+        replace:
+          - ["# llama.cpp", "# llama.cpp\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) `make` / `LLAMA_CUDA=1` / `LLAMA_METAL=1` builds (L45-54, L141, L153, L166;
+            references/optimization.md:21; server.md:59) no longer work. Use `cmake -B build -DGGML_CUDA=ON && cmake --build build --config
+            Release`. LLAMA_CUDA and LLAMA_METAL are deprecated aliases (llama.cpp@e24105d Makefile:1-10, docs/build.md:39-40, 198,
+            CMakeLists.txt:189-190). (2) L199: the default context is not 512. `n_ctx` defaults to 0, which means "from the model"
+            (common/common.h:484, common/arg.cpp:1630-1631). (3) The bpw table at L110-117 understates the formats (Q8_0 8.5, Q6_K 6.5625, Q4_K
+            4.5 bpw; tools/quantize/quantize.cpp:572-590). (4) Missing: MoE offload flags `-ot`, `--cpu-moe` and `--n-cpu-moe`
+            (arg.cpp:2741-2754); draft flags are now `--spec-draft-*` (arg.cpp:4242, 4368). (5) Throughput tables are unsourced.
+          - "The FIRST place to check llama.cpp flags is `llama-cli --help` of the pinned build."
+      - path: 12-inference-serving/vllm
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# vLLM - High-Performance LLM Serving", "# vLLM - High-Performance LLM Serving\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L335: `--speculative-model` was removed. Use `--speculative-config '{"method": ..., "model": ...,
+            "num_speculative_tokens": N}'` (vllm@2bb0055 vllm/engine/arg_utils.py:1950-1961). (2) L85-86: `--enable-metrics` and
+            `--metrics-port` belong to `run_batch` only (vllm/entrypoints/launchers/run_batch.py:297-321). The OpenAI server serves `/metrics`
+            on its main port (vllm/entrypoints/serve/instrumentator/metrics.py:66-78). (3) L116: `vllm:gpu_cache_usage_perc` is now
+            `vllm:kv_cache_usage_perc` (vllm/v1/metrics/loggers.py:634). (4) The "24x" throughput claim is unsourced.
+      - path: 12-inference-serving/sglang
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["\n# SGLang\n", "\n# SGLang\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**\n"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L343-344: there is no `--speculative-model`. Use `--speculative-algorithm`,
+            `--speculative-draft-model-path`, `--speculative-num-steps`, `--speculative-eagle-topk` and `--speculative-num-draft-tokens`
+            (sglang@e7ff651 python/sglang/srt/arg_groups/fields/spec.py:32, 37, 59; field_order.py:258-276). (2) L63: there is no
+            `--enable-radix-cache`. The radix cache is on by default, and the flag is `--disable-radix-cache` (fields/memory.py:75). (3) Perf
+            tables are unsourced. UNVERIFIED: the flashinfer cu121/torch2.4 wheel index is probably stale.
+      - path: 12-inference-serving/tensorrt-llm
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# TensorRT-LLM", "# TensorRT-LLM\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L68: generated text is `output.outputs[0].text`, not `output.text`. (2) L119-122: FP8 does not
+            come from `dtype="fp8"`. It comes from loading a pre-quantized ModelOpt checkpoint or a quantization config (quick-start guide,
+            https://nvidia.github.io/TensorRT-LLM/quick-start-guide.html). (3) L76: an inline comment after a trailing `\` breaks the shell
+            continuation (INFERRED, bash semantics). (4) The "24,000 tok/s" and "100x" claims are unsourced.
+          - "The installed catalog entry trtllm-serve-config-guide (NVIDIA) is the better serving reference."
+      - path: 03-fine-tuning/peft
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# PEFT (Parameter-Efficient Fine-Tuning)", "# PEFT (Parameter-Efficient Fine-Tuning)\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L24, L147: "70B fits on a single 24 GB GPU" with QLoRA is wrong. NF4 weights alone take about 35
+            GB (INFERRED: 70e9 x 0.5 B), and QLoRA reports 65B on one 48 GB GPU (arXiv:2305.14314 abstract). (2) L297:
+            `SFTConfig(max_seq_length=...)` is now `max_length` (trl@b292ec4 trl/trainer/sft_config.py:206; `max_seq_length` no longer exists in
+            TRL). Verified correct: the L74 trainable-parameter count 13,631,488 (INFERRED: 32 x (16x8192 + 2x16x5120 + 16x8192)).
+          - "`push_to_hub` (L220) only via publication-prep with owner approval."
+      - path: 06-post-training/trl-fine-tuning
+        patch_summary: md-only copy; errata banner and notes (stale APIs)
+        replace:
+          - ["# TRL - Transformer Reinforcement Learning", "# TRL - Transformer Reinforcement Learning\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L94, references/sft-training.md:75, 89: `tokenizer=` is now `processing_class=` (trl@b292ec4
+            trl/trainer/sft_trainer.py:681). (2) L412, references/reward-modeling.md:86-92: `PPOTrainer` / `PPOConfig` were removed (no such
+            class at trl@b292ec4). (3) references/dpo-variants.md:73, 91, 140, 207: `max_prompt_length` is not a DPOConfig field; only
+            `max_length` exists (trl/trainer/dpo_config.py:200). (4) GKD, ORPO, CPO (incl. SimPO), Online DPO and KTO now live under
+            `trl.experimental.*` (directory listing at trl@b292ec4). Verified correct: DPO beta default 0.1 (dpo_config.py:113).
+          - "The installed trl-training skill (HF) is preferred; use this one for breadth only."
+      - path: 06-post-training/grpo-rl-training
+        patch_summary: md-only copy; errata banner and notes; agent-instructions section and README (pointer to exec-based example) dropped
+        strip_sections: ["## Usage Instructions for Agents"]
+        exclude: [README.md]
+        replace:
+          - ["# GRPO/RL Training with TRL", "# GRPO/RL Training with TRL\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L41: GRPO removes the critic (value) model, not the reward model. It "foregoes the critic model,
+            instead estimating the baseline from group scores" (DeepSeekMath arXiv:2402.03300 §1). (2) L348-352: in TRL the KL term is off by
+            default. `beta` defaults to 0.0, so no reference model is loaded and the logged loss is not a KL (trl@b292ec4
+            trl/trainer/grpo_config.py:706-709). (3) L219, L246: `max_prompt_length` is not a GRPOConfig field; only `max_completion_length` is
+            (L510; INFERRED from the field list). UNVERIFIED: the Unsloth `max_seq_length` usage at L324.
+          - "The upstream examples/reward_functions_library.py executes model-generated code with exec(); it is not vendored (Markdown-only copy) and must never be run outside the benchmark-run sandbox."
+      - path: 06-post-training/simpo
+        patch_summary: md-only copy; local notes
+        notes:
+          - >-
+            Spot-checked only. Missing: TRL implements SimPO as `trl.experimental.cpo.CPOConfig( loss_type="simpo", simpo_gamma=...,
+            cpo_alpha=0.0)` with CPOTrainer (trl@b292ec4 trl/experimental/cpo/cpo_config.py:54-63, 125, 136; cpo_trainer.py:82). Pin
+            alignment-handbook to a commit if used.
+          - "references/datasets.md:208 `push_to_hub`: only via publication-prep with owner approval."
+      - path: 06-post-training/openrlhf
+        patch_summary: md-only copy; custom-rewards reference (host execution of generated code) dropped; local notes
+        exclude: [references/custom-rewards.md]
+        replace:
+          - ["**Custom reward functions**: See [references/custom-rewards.md](references/custom-rewards.md) for reinforced fine-tuning and agent RLHF.", "**Custom reward functions**: the upstream `references/custom-rewards.md` is not vendored here (its examples run model-generated code on the host). Run code rewards only inside the benchmark-run sandbox."]
+        notes:
+          - >-
+            Spot-checked only. references/multi-node-training.md:290, 440 log to hosted wandb with a token. In this repo use offline logging,
+            keep secrets out of commands, and send multi-node jobs through gpu-job.
+      - path: 06-post-training/verl
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Verify config keys against the pinned verl release; GPU jobs go through gpu-job."]
+      - path: 06-post-training/miles
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Verify flags against the pinned miles release; GPU jobs go through gpu-job."]
+      - path: 06-post-training/slime
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Verify flags against the pinned slime release; GPU jobs go through gpu-job."]
+      - path: 06-post-training/torchforge
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Verify APIs against the pinned torchforge release; GPU jobs go through gpu-job."]
+      - path: 08-distributed-training/megatron-core
+        patch_summary: md-only copy; errata banner and notes (major errors in the DeepSeek-V3 recipe)
+        replace:
+          - ["# Megatron-Core - Large-Scale LLM Training", "# Megatron-Core - Large-Scale LLM Training\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) The DeepSeek-V3 recipe in references/training-recipes.md:447-485 and parallelism-guide.md:252-259
+            does not match the paper (arXiv:2412.19437). V3 uses MLA, not 16 query groups (§2.1.1). The routed and shared expert intermediate
+            size is 2048; 18432 is the dense-layer FFN (§4.2). The LR is 2.2e-4 constant, then cosine to 2.2e-5, not 2.7e-4. The batch size
+            ramps from 3072 to 15360 over 469B tokens, not a fixed 4096 (§4.2). It trains with no tensor parallelism: PP16, EP64 over 8 nodes,
+            ZeRO-1 DP (§3.2). It uses FP8 mixed precision, not bf16 (§3.3). The "DP 0.5" arithmetic is meaningless. (2) SKILL.md:216:
+            `--fp8-hybrid` is not a flag; use `--fp8-format hybrid` (Megatron-LM@50843e0
+            megatron/core/transformer/transformer_config.py:776-781). UNVERIFIED: the L153 GPU-count identity TP x PP x EP x DP (Megatron folds
+            EP inside data parallel; not checked).
+          - "Multi-node jobs go through gpu-job and the compute ledger."
+      - path: 08-distributed-training/accelerate
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Verify against the pinned accelerate release."]
+      - path: 08-distributed-training/ray-train
+        patch_summary: md-only copy; local note
+        notes:
+          - "Spot-checked only. references/multi-node.md:133, 209 run `ray up ... --yes` on a paid cloud: never run it directly; remote compute goes through gpu-job and the approved budget."
+      - path: 01-model-architecture/torchtitan
+        patch_summary: md-only copy; local note
+        notes:
+          - "Spot-checked only. L186 and references/float8.md:13 install torchao from an unpinned git URL: pin a released torchao version instead. GPU jobs go through gpu-job."
+      - path: 04-mechanistic-interpretability/saelens
+        patch_summary: md-only copy; errata banner and notes
+        replace:
+          - ["# SAELens: Sparse Autoencoders for Mechanistic Interpretability", "# SAELens: Sparse Autoencoders for Mechanistic Interpretability\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L77, L204: `sae, cfg_dict, sparsity = SAE.from_pretrained(...)` is the pre-v6 API. In v6,
+            `SAE.from_pretrained` returns only the SAE; use `SAE.load_from_pretrained_with_cfg_and_sparsity()` for the tuple
+            (https://decoderesearch.github.io/SAELens/latest/migrating/). (2) The v6 guide also renames `SAETrainingRunner` to
+            `LanguageModelSAETrainingRunner` and nests the training config (sae / logger sections, e.g. `StandardTrainingSAEConfig`).
+            UNVERIFIED: the "70% interpretable" figure at L62.
+          - "wandb logging (L150): offline mode only. SAE training on GPUs goes through gpu-job."
+      - path: 04-mechanistic-interpretability/transformer-lens
+        patch_summary: md-only copy; local note
+        notes:
+          - "Spot-checked only. L41 installs from an unpinned git URL: pin a released version. The NDIF / remote mention (L30) does not apply: remote execution is prohibited, as in the nnsight skill."
+      - path: 04-mechanistic-interpretability/pyvene
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Local execution only."]
+      - path: 11-evaluation/lm-evaluation-harness
+        patch_summary: md-only copy; paid-API reference dropped; errata banner and notes
+        exclude: [references/api-evaluation.md]
+        replace:
+          - ["# lm-evaluation-harness - LLM Benchmarking", "# lm-evaluation-harness - LLM Benchmarking\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+          - ["**API evaluation**: See [references/api-evaluation.md](references/api-evaluation.md) for evaluating OpenAI, Anthropic, and other API models.", "**API evaluation**: the upstream reference for paid hosted APIs is not vendored here; evaluate local models only."]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): (1) L104, L172: an inline comment after a trailing `\` (e.g. `--num_fewshot 5 \  # 5-shot ...`) ends
+            the command at that line (INFERRED, bash semantics). Put comments on their own lines. (2) L198, L215: `os.system(f"...")` with
+            interpolated paths is shell injection-prone; use `subprocess.run([...], check=True)` (INFERRED). UNVERIFIED: the "acc,none"
+            result-key format.
+          - "Code-execution tasks (HumanEval, MBPP, ...) run only in the benchmark-run sandbox, never on the host."
+      - path: 01-model-architecture/litgpt
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification)."]
+      - path: 01-model-architecture/nanogpt
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification)."]
+      - path: 01-model-architecture/mamba
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only. The memory and throughput numbers (L242-249) are unsourced; check them against the Mamba paper before citing."]
+      - path: 01-model-architecture/rwkv
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only. UNVERIFIED: the 'infinite context' wording is probably an overclaim; check against the RWKV papers before citing."]
+      - path: 02-tokenization/huggingface-tokenizers
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Never upload trained tokenizers or data except via publication-prep."]
+      - path: 02-tokenization/sentencepiece
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification)."]
+      - path: 05-data-processing/nemo-curator
+        patch_summary: md-only copy; errata banner and notes (suspected stale API)
+        replace:
+          - ["# NeMo Curator - GPU-Accelerated Data Curation", "# NeMo Curator - GPU-Accelerated Data Curation\n\n> **ERRATA (verified 2026-12-16): this skill contains known errors or stale APIs. Read the corrections under 'Local notes' at the end of this file before relying on any API, number or formula below.**"]
+        notes:
+          - >-
+            ERRATA (verified 2026-12-16): The upstream README (https://github.com/NVIDIA-NeMo/Curator) describes a Ray-based stage/pipeline API
+            since 26.02 (latest 26.04), with extras such as `text_cpu` and `text_cuda13`. The skill's `DocumentDataset`-style API and extras
+            (`text_cuda12`, `cpu`) are probably stale (suspected, not line-verified). Check against the pinned release.
+      - path: 05-data-processing/ray-data
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only (danger scan; no line-level verification). Local clusters only; remote clusters go through gpu-job."]
+      - path: 20-ml-paper-writing/ml-paper-writing
+        patch_summary: md-only copy; removed unpinned Exa MCP install and self-citation section; LaTeX templates dropped
+        strip_sections: ["### Recommended: Install Exa MCP for Paper Search", "## Citing AI Research Skills"]
+        exclude: [templates]
+        notes:
+          - >-
+            Paper drafts are unpublished: keep them in `private/` until the owner approves publication (publication-prep). Never upload drafts
+            or bibliographies to citation-check services such as those in references/citation-workflow.md:561-562 and sources.md:111-112.
+            "Balancing Proactivity and Collaboration" does not override the owner-approval rule.
+          - "Venue LaTeX templates were not vendored (mixed third-party licenses); fetch the official kit from the venue."
+      - path: 20-ml-paper-writing/systems-paper-writing
+        patch_summary: md-only copy; LaTeX templates dropped
+        exclude: [templates]
+        notes: ["Spot-checked only. Drafts stay in `private/` until publication-prep. Venue templates not vendored."]
+      - path: 20-ml-paper-writing/presenting-conference-talks
+        patch_summary: md-only copy; local note
+        notes: ["Spot-checked only. Optional breadth; talks about unpublished work follow publication-prep."]
+      - path: 21-research-ideation/creative-thinking-for-research
+        patch_summary: md-only copy; local note
+        notes: ["Ideas about this project are unpublished research: write them under `private/` and never into external queries."]
+      - path: 22-agent-native-research-artifact/compiler
+        patch_summary: md-only copy; local notes
+        notes:
+          - >-
+            Spot-checked only. "URLs -> fetch or clone them" (L38) applies only to public URLs the user gives; never send private material to a
+            fetch. Any ARA built from this project's work goes under `private/` until publication-prep.
+      - path: 22-agent-native-research-artifact/research-manager
+        patch_summary: md-only copy; removed "do not ask" auto-initialisation and the always-on session protocol
+        strip_sections: ["## Initialization (if ara/ does not exist)"]
+        exclude: [references/session-protocol.md]
+        replace:
+          - ["- [references/session-protocol.md](references/session-protocol.md) — Step-by-step session recording protocol", "- references/session-protocol.md: not vendored (it describes an always-on mode; this repo runs the recorder only when asked)"]
+        notes:
+          - >-
+            Run only when the user asks. Create `ara/` only with the user's agreement, and only under `private/` (e.g. `private/ara/`), because
+            it records unpublished decisions and results. Hand-off itself stays in session-handoff (STATUS.md / private/STATUS_PRIVATE.md).
 
   - id: mlx-agentic
     repo: https://github.com/alpharomercoma/mlx-agentic-development
@@ -273,6 +742,23 @@ sources:
       - path: skills/huggingface-datasets
         strip_sections: ["## Creating and Uploading Datasets", "## Agent Traces"]
         patch_summary: removed upload and agent-trace sections
+      - path: skills/huggingface-trackio
+        patch_summary: local mode only; Space sync example and key concept rewritten; allowed-tools removed
+        description: >-
+          Track and query ML training metrics locally with Trackio: Python logging API, alerts printed to the terminal, CLI retrieval with
+          --json. Local mode only in this project: no Space sync, no webhooks.
+        replace:
+          - ["**Key concept**: For remote/cloud training, pass `space_id`", "**Key concept (this repo: local mode only; never pass `space_id`, never run `trackio sync`, no webhooks)**: upstream says that for remote/cloud training you pass `space_id`"]
+          - ["trackio.init(project=\"my-project\", space_id=\"username/trackio\", private=True)", "trackio.init(project=\"my-project\")  # this repo: local storage only, no space_id"]
+          - ["- `trackio sync` — sync to HF Space", "- `trackio sync` — sync to HF Space (not allowed in this repo)"]
+        notes:
+          - >-
+            PROHIBITED here: `space_id`, `trackio.sync` / `trackio sync`, `webhook_url` and `TRACKIO_WEBHOOK_URL`. Auto-created Spaces are
+            public by default, and webhooks send run data to third parties (references/logging_metrics.md, alerts.md). For remote GPU runs, copy
+            the local Trackio database back as a run artifact through gpu-job.
+          - >-
+            The "Autonomous ML Experiment Workflow" (stop, adjust, relaunch) is bounded by the experiment's pre-registered stopping rule and the
+            compute budget. No trackio version is stated upstream: pin it and check the API.
 
   - id: nvidia
     repo: https://github.com/NVIDIA/skills
@@ -326,3 +812,99 @@ sources:
       - path: skills/nemo-rl-auto-research
         notes: ["Mine the ledger and stop rules. Its 'do not stop' rule is overridden by this repo's budget policy."]
       - path: skills/jetson-speculative-decoding
+      - path: skills/nemo-mbridge-perf-moe-dispatcher-selection
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Point-in-time Megatron Bridge guidance; re-verify flag names against the pinned Megatron-Core / Bridge release. Multi-node runs go through gpu-job."]
+      - path: skills/nemo-mbridge-perf-moe-comm-overlap
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Point-in-time Megatron Bridge guidance; re-verify flag names against the pinned release."]
+      - path: skills/nemo-mbridge-perf-moe-long-context
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Point-in-time Megatron Bridge guidance; re-verify flag names against the pinned release."]
+      - path: skills/nemo-mbridge-perf-moe-hardware-configs
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Upstream describes these as point-in-time seeds to revalidate; treat any throughput figure as unverified for other software versions."]
+      - path: skills/tilegym-converting-cutile-to-triton
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes:
+          - >-
+            translations/workflow.md says "DO NOT ask 'should I proceed?'". That applies only between conversion phases of a code task the user
+            started. It never covers GPU jobs, installs or commits, which follow this repo's rules. Kernel benchmarks need paired timing
+            statistics.
+      - path: skills/tilegym-monkey-patch-kernels-to-transformers
+        exclude: [evals, BENCHMARK.md, references/auto-kernelize.md]
+        drop_keys: [compatibility]
+        patch_summary: md-only copy; autonomous auto-kernelize loop (unattended git commit/reset) removed; allowed-tools removed
+        replace:
+          - ["3. Autonomously create new cuTile kernels for uncovered PyTorch code. Follow [auto-kernelize.md](./references/auto-kernelize.md)", "3. (Not vendored here: the upstream autonomous auto-kernelize loop, which commits and resets git without asking.) Propose new cuTile kernels for uncovered code to the user instead."]
+          - ["   * Do not stop until meet auto-kernelize loop stop conditions", "   * Stop and report after kernel integration; ask before creating new kernels"]
+        notes:
+          - "Agents commit only when the user asks (references/kernel-integration.md tells the agent to commit). GPU access and Docker builds follow this repo's compute rules."
+      - path: skills/cuda-python
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+      - path: skills/modelopt-day0-release
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals, benchmark and gate scripts; allowed-tools removed
+        notes:
+          - >-
+            Methodology reference for quant-eval: the gate sequence (PTQ validation, serving canary, baseline vs quantized evaluation,
+            uncertainty check before per-task verdicts, verbosity gate). The gate scripts, cluster launcher, MLflow and sibling `ptq` /
+            evaluation skills are not vendored. "Publish" means publication-prep with owner approval.
+      - path: skills/aisim-deployment-search
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        drop_keys: [permissions]
+        patch_summary: md-only copy; allowed-tools and permissions (incl. kubectl_exec) removed
+        notes:
+          - >-
+            Simulator output is a prediction, never a measurement; label it as such. Install the pinned `aisim==0.14.0` in its own venv only
+            after review, since it comes from pypi.nvidia.com. The optional GPU spot-check (step 6, references/gpu-spot-check.md) goes through
+            gpu-job and the approved budget; no direct kubectl or helm.
+          - "Cross-check against feasibility-estimate (this repo's calibrated roofline), which also models MoE offload."
+      - path: skills/aisim-gpu-selection-and-sizing
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        drop_keys: [permissions]
+        patch_summary: md-only copy; allowed-tools and permissions removed
+        notes:
+          - "Simulated sizing only; label predictions as simulated. Pinned `aisim==0.14.0` from pypi.nvidia.com in its own venv after review. Gated configs need HF_TOKEN from the platform's secret mechanism, never pasted."
+      - path: skills/dynamo-find-serving-recipe
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Catalog and NGC registry queries carry public model, image and hardware names only. A found recipe is a seed to measure, not a result."]
+      - path: skills/nccl-docs
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+        notes: ["Local doc builds (references/docs_build.md) install Sphinx requirements into a throwaway venv; review the requirements file first."]
+      - path: skills/nemo-gym-reward-profiling
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy; hosted-API endpoint example replaced with a local endpoint; allowed-tools removed
+        replace:
+          - ["policy_base_url: https://integrate.api.nvidia.com/v1", "policy_base_url: http://localhost:8000/v1   # this repo: a local vLLM server only; no hosted APIs"]
+          - ["policy_api_key: <your key>", "policy_api_key: EMPTY   # never write a real key into env.yaml"]
+        notes: ["Method reference for reward-signal coverage and task selection before RL. Pin `nemo-gym` to an exact version; bundled scripts are not vendored."]
+      - path: skills/edge-llm-convert-model
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals and benchmark; allowed-tools removed
+      - path: skills/jetson-inference-mem-tune
+        license: Apache-2.0
+        exclude: [evals, BENCHMARK.md]
+        patch_summary: md-only copy without evals, benchmark and scripts; allowed-tools removed
+        notes: ["`vllm/vllm-openai:latest` is unpinned: pin an image digest. HF_TOKEN is passed by variable name only, from the platform's secret mechanism."]
+
