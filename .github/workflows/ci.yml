@@ -11,6 +11,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Public/private separation
+        run: |
+          if git ls-files -- private | grep -q .; then
+            echo "private/ content is tracked in the public repository"; exit 1
+          fi
+          if git ls-files | grep -Ei '\.(safetensors|gguf|pt|pth|ckpt|npz|npy|parquet|arrow|onnx)$'; then
+            echo "large artifacts are tracked"; exit 1
+          fi
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"

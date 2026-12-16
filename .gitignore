@@ -27,7 +27,8 @@ hf_cache/
 
 # Private research material lives in a separate private repository checked out here
 # (see docs/decisions/ADR-0002-public-private-separation.md). Never commit it to this public repo.
-private/
+/private
+/private/
 
 # Secrets and local settings
 .env
