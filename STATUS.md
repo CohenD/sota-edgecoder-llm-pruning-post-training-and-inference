@@ -1,7 +1,27 @@
 # STATUS
 
-_Last updated: 2026-12-16 (session 1, night). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-17 (session 1, day 2). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
+
+## Added 2026-12-17
+- **Bash outbound guard rewrite** committed after three independent review rounds (`296fdf8`;
+  threat model in `docs/infra/outbound_threat_model.md`).
+- **Ledger fix:** a Colab job that never receives a runtime is not billed for wall time (`bdade66`).
+- **MLX bandwidth microbenchmarks** for Apple silicon (`bench/mlx/`, mlx 0.32.5): sequential read,
+  dense GEMV, expert gather and dequantisation timing, with a verification mode. Not yet run on hardware.
+- **Expert-subset selection** (random / frequency / contribution, optional sink-expert protection,
+  per-layer static k): `src/edgecoder/routing/expert_selection.py`. **Recovery training** (router-only
+  distillation, LoRA, LoRA + distillation): `src/edgecoder/train/recovery.py`. **Benchmark loaders**
+  (HumanEval+/MBPP+ via evalplus, LiveCodeBench, GSM8K, MMLU): `src/edgecoder/eval/benchmarks.py`.
+  GPU job configs `configs/experiments/g002_*.yaml`, `g003_*.yaml` (not launched).
+- **Data v2** (`src/edgecoder/data/sources_v2.py`): calibration/evaluation splits by repository,
+  SWE-bench Verified repositories excluded, agent scaffold stripped, both tool-call formats rendered,
+  an evaluation-only set of post-cutoff code (PyPI release diffs pinned by sha256), n-gram overlap
+  diagnostics. Fixes two v1 defects (a benchmark repository in the agentic split; OpenAI-style tool
+  calls dropped by the renderer).
+- **NOTICE** updated for every new dataset, draft model and reference code (licenses and pins).
+- **GPU:** two Colab A100 allocation attempts failed before any runtime was assigned (0 CU actually
+  spent). Retry waits on the owner accepting the Colab terms in a browser.
 
 ## Added 2026-12-16 (night)
 - **Storage tiers** design (`docs/infra/storage_tiers.md`): GitHub for code and notes, private
@@ -13,10 +33,12 @@ privately (see CLAUDE.md)._
   the streamed executor (checkpoint-name alias fix, exact on a tiny model).
 - **G001 launcher** fixed for ADC-only Colab login; pilot config
   `configs/experiments/g001_pilot_minicpm5.yaml`. Waiting on the owner's login; 0 CU spent.
-- Bash outbound guard rewrite: two independent review rounds; awaiting owner approval (uncommitted).
+- Bash outbound guard rewrite: two independent review rounds (committed 2026-12-17 after a third).
 
 ## Next (public view)
-- G001 pilot after owner login. Owner: Drive OAuth client and HF token setup (see storage_tiers.md).
+- Owner: accept the Colab terms once in a browser, then the first GPU task-level evaluation runs within
+  the approved budget. Optional: run `bench/mlx` on an Apple-silicon Mac (~30 min).
+- Proxy reruns on data v2; flagship measurements through header-only and range-read inspection.
 
 ## Exists and is tested
 - **Architecture inventory** of DeepSeek-V4.1-Flash-1214 from its safetensors headers
