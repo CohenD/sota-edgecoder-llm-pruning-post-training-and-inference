@@ -159,6 +159,46 @@ class EntropyBudget(RoutingPolicy):
         return k.long()
 
 
+class MaskBypass:
+    """Wrap a policy so that tokens the keep-mask would hurt most ignore the mask.
+
+    For each token, the share of its *unmasked* native top-K routing weight that falls on kept
+    experts is computed from the router's own scores (no extra forward, no oracle). Tokens whose
+    share is below `min_kept_mass` are routed as if no mask were set; all others use the mask.
+    Bypassed tokens need experts outside the resident expert subset, so `bypass_rate()` (fraction of
+    token-layer decisions that bypassed) is the cost to report alongside accuracy.
+    """
+
+    def __init__(self, inner: RoutingPolicy, min_kept_mass: float):
+        self.inner, self.min_kept_mass = inner, float(min_kept_mass)
+        self.name = f"{inner.name}+bypass{min_kept_mass}"
+        self._n = self._b = None
+
+    def __call__(self, sel_scores, weight_scores, sem, expert_mask=None):
+        if expert_mask is None:
+            return self.inner(sel_scores, weight_scores, sem, None)
+        masked = self.inner(sel_scores, weight_scores, sem, expert_mask)
+        full = self.inner(sel_scores, weight_scores, sem, None)
+        _, nidx = sel_scores.topk(sem.native_k, dim=-1)
+        nw = weight_scores.gather(-1, nidx).float()
+        m = expert_mask.expand_as(sel_scores) if expert_mask.dim() == 1 else expert_mask
+        share = (nw * m.gather(-1, nidx)).sum(-1) / (nw.sum(-1) + 1e-20)
+        bypass = share < self.min_kept_mass
+        n, b = torch.tensor(float(bypass.numel()), device=bypass.device), bypass.float().sum()
+        self._n = n if self._n is None else self._n + n.to(self._n.device)
+        self._b = b if self._b is None else self._b + b.to(self._b.device)
+        pick = bypass.unsqueeze(-1)
+        mk = None
+        if masked.mass_kept is not None and full.mass_kept is not None:
+            mk = torch.where(bypass, full.mass_kept, masked.mass_kept)
+        return RoutingDecision(torch.where(pick, full.indices, masked.indices),
+                               torch.where(pick, full.weights, masked.weights),
+                               torch.where(pick, full.active, masked.active), mk)
+
+    def bypass_rate(self) -> float | None:
+        return None if self._n is None else float(self._b.cpu() / self._n.cpu().clamp(min=1))
+
+
 @dataclass
 class PolicyConfig:
     """Serializable description of a policy + optional per-layer expert masks."""

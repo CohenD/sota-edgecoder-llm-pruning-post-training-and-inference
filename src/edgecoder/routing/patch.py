@@ -98,6 +98,7 @@ class RoutingController:
         if not self.blocks:
             raise ValueError("no transformers-5 style MoE blocks (gate + experts) found")
         self.policy: RoutingPolicy = policy or NativeTopK()
+        self.layer_policies: dict[int, RoutingPolicy] = {}  # per-layer overrides of `policy`
         self.expert_masks = expert_masks or {}
         self.recording = record
         self.all_records: dict[str, dict[int, RoutingRecord]] = {}
@@ -120,7 +121,16 @@ class RoutingController:
     def set_policy(self, policy: RoutingPolicy) -> None:
         self.policy = policy
 
+    def set_layer_policies(self, policies: dict[int, RoutingPolicy] | None) -> None:
+        """Per-layer policy overrides (e.g. a non-uniform static k per layer); other layers use `policy`."""
+        self.layer_policies = policies or {}
+
     def set_expert_masks(self, masks: dict[int, torch.Tensor] | None) -> None:
+        """Per-layer boolean keep-masks: [E] (shared by all tokens) or [B, E] (one row per sequence).
+
+        A [B, E] mask is expanded to the flattened [B*S, E] token rows the router sees, so each
+        sequence of a batch can carry its own expert subset (e.g. per-request sets).
+        """
         self.expert_masks = masks or {}
 
     @contextmanager
@@ -159,7 +169,10 @@ class RoutingController:
             mask = controller.expert_masks.get(layer)
             if mask is not None:
                 mask = mask.to(sel.device)
-            dec = controller.policy(sel, w, sem, mask)
+                if mask.dim() == 2:  # one expert subset per sequence: expand to token rows
+                    mask = mask.repeat_interleave(sel.shape[0] // mask.shape[0], dim=0)
+            policy = controller.layer_policies.get(layer, controller.policy)
+            dec = policy(sel, w, sem, mask)
             if controller.recording:
                 controller._record(layer, dec, w)
             weights = dec.weights.to(out[1].dtype)

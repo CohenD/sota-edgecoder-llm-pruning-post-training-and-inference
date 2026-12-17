@@ -44,6 +44,12 @@ def _render_bcb(ex: dict) -> str:
     return ex["complete_prompt"] + ex["canonical_solution"]
 
 
+def _render_oss_instruct(ex: dict) -> str | None:
+    if ex.get("lang") != "python":
+        return None
+    return ex["problem"] + "\n\n" + ex["solution"]
+
+
 def _render_pubmed(ex: dict) -> str:
     return "\n".join(ex["context"]["contexts"]) + "\n" + ex["long_answer"]
 
@@ -56,6 +62,10 @@ SOURCES: dict[str, Source] = {
     "code_python": Source(
         "code_python", "bigcode/bigcodebench", "b74c0d0bf70d2c0bc459be537895cca163007f1a", "Apache-2.0", None, "v0.1.0_hf", _render_bcb,
         merge_chars=2500, description="Single-function Python tasks with canonical solutions; several per document."),
+    "code_oss_instruct": Source(
+        "code_oss_instruct", "ise-uiuc/Magicoder-OSS-Instruct-75K", "5f839b1f368a76b161028bb9edff055db34022b2", "MIT",
+        None, "train", _render_oss_instruct, merge_chars=2500,
+        description="Python problem/solution pairs generated from open-source seed snippets (second code corpus)."),
     "prose_wiki": Source(
         "prose_wiki", "Salesforce/wikitext", "b08601e04326c79dfdd32d625aee71d232d685c3", "CC-BY-SA-3.0", "wikitext-103-raw-v1", "test",
         lambda ex: ex["text"] if ex["text"].strip() else None, merge_chars=3000,
