@@ -257,7 +257,7 @@ runtime compatibility were **not** reviewed; these rows are facts about the repo
 | `intel-ai/DeepSeek-V4.1-Flash-1214-MXFP4-AutoRound` | e54d252f14cb0022f0b1bf67885e1fc403309cfa | 2026-12-15 | 475.5 | mit | 1214 |
 | `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-GGUF` | 71e3c41e1e7979bdb529d7431e1622908b88b0dc | 2026-10-26 | 93.9 | mit | 1017 |
 | `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-MXFP4` | f513f136706d379d0f3fda6e674291c1bbbe8408 | 2026-10-24 | 151.6 | mit | 1017 |
-| `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-domain-masks` | efcb475f0914b42468dd1d9d47ee59750bd589fc | 2026-11-04 | < 0.01 (keep-set JSON files only) | mit | 1017 |
+| `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-domain-masks` | efcb475f0914b42468dd1d9d47ee59750bd589fc | 2026-11-04 | < 0.01 (expert-mask JSON files only) | mit | 1017 |
 | `LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E` | 76ced425f1b8200e0aae6f9a926d23396275e210 | 2026-09-11 | 196.4 | mit | Flash |
 | `LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E` | f792019bcb369768220f01088f0f7af230786982 | 2026-09-11 | 207.6 | mit | Flash |
 | `jackmaxwil/DeepSeek-V4.1-Flash-REAP-50` | 7cbd0a6f561a124be98a13b0e111f384a6f9be18 | 2026-11-08 | 340.7 | mit | 1017 |
