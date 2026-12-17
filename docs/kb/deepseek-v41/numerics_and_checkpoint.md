@@ -31,7 +31,22 @@ Bytes by on-disk dtype (script):
 | BF16 | 520 | 3,952,883,712 |
 | F32 | 387 | 169,229,128 |
 
-## 2. Dtype per tensor class
+Shard placement and byte layout (added in KB 1.2.0; `index.json` weight map and the safetensors
+header `data_offsets` of `model-00005-of-00048.safetensors`, read with HTTP range requests):
+- Each backbone layer's tensors sit in one shard (`layers.0.*` in shard 3, ..., `layers.39.*` in
+  shard 42), except the Engram tables and projections of layers 1 and 14, which are in shards 47
+  and 48. DSpark (`mtp.*`) is in shards 44-46.
+- Layer shards also hold vision tensors (8 or 3 per shard, from the index). In shard 5
+  (`layers.2`, header read), the non-expert tensors come first, then the `.scale` tensors of all 384
+  routed experts in one contiguous region (data-section offsets 44,668,888-469,342,168), then their
+  packed `.weight` tensors (from 636,624,600 on). That the other layer shards follow the same order is
+  INFERRED, not checked.
+- Experts are ordered by the **string** form of their index (`experts.0`, `experts.1`,
+  `experts.10`, `experts.100`, ...), so experts with consecutive ids are not adjacent in the file.
+  Within one expert, `w1`, `w2`, `w3` weights are contiguous (17,694,720 B) and so are its three
+  scales (1,105,920 B).
+- INFERRED consequence: a reader that fetches one expert needs two byte ranges (scales and weights),
+  and fetching a whole layer's experts is one long sequential read of about 7.2 GB.
 
 | class | on-disk format | block / scale tensor | effective bits per weight (incl. scales) | in-memory dtype in the reference |
 |---|---|---|---|---|

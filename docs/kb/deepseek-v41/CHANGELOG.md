@@ -1,5 +1,21 @@
 # Changelog: DeepSeek-V4.1 KB
 
+## 1.2.0 (2026-12-17)
+Checkpoint revision unchanged (`1589ebaad349c28fa53ee02584ff0b48c1728522`); `config.json` and
+`inference/*.py` re-fetched at the pinned revision (no change needed to any code citation).
+
+Corrections:
+1. `sglang_llamacpp_mlx.md` §5: "None is a 1214 NVFP4 build" was wrong.
+   `LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` @ 9f00b9b97b1f611a0024882cdcc941186a6a00e6 was created
+   2026-12-14 (HF API).
+
+Additions:
+1. `sglang_llamacpp_mlx.md` §5.1: 23 derivative repositories (GGUF, MLX, NVFP4, MXFP4, REAP prunes)
+   with pinned revisions, creation dates, sizes, card licenses and base models (HF API, 2026-12-17).
+2. `numerics_and_checkpoint.md` §1: shard placement per layer and the byte layout of routed experts
+   inside a layer shard (scales region, then weights region; experts in string order of the index),
+   from `index.json` and the header of shard 5.
+
 ## 1.1.0 (2026-12-16)
 First published version of the 15 reference files, plus `README.md`. Checkpoint revision unchanged
 (`1589ebaad349c28fa53ee02584ff0b48c1728522`); no re-diff of `config.json` / `inference/` was needed.

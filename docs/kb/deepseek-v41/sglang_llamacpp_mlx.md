@@ -228,7 +228,51 @@ These are from the HF API search `DeepSeek-V4.1-Flash`, sorted by downloads, on 
 - EXL3 builds (`bertholomus/…-1017-EXL3-2.5bpw`, exllamav3)
 - "dsx", "basalt", "trellis", "ninfer" libraries (unknown runtimes)
 
-None is a 1214 NVFP4 build. Licenses and contents were not checked beyond what is stated here.
+Licenses and contents were not checked beyond what is stated here.
+
+**Correction (KB 1.2.0, 2026-12-17).** The earlier sentence "None is a 1214 NVFP4 build" was wrong:
+`LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` was created on 2026-12-14 (HF API `createdAt`). See §5.1.
+
+### 5.1 Derivatives at pinned revisions (HF API `api/models/<id>?blobs=true`, 2026-12-17)
+
+Size is the sum of the `siblings[].size` fields (all files, GiB = 2^30 B). License and base model come
+from the model card metadata (`cardData.license`, `cardData.base_model`). Contents, quality and
+runtime compatibility were **not** reviewed; these rows are facts about the repositories only.
+
+| Repo | Revision | Created | Size (GiB) | License | Base (card) |
+|---|---|---|---|---|---|
+| `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | d84dcdef7b153330554f89c54070152486b12b8f | 2026-12-14 | 5,483.6 (all quants, `engram/` and `dspark/` folders) | mit | 1214 |
+| `antirez/deepseek-v4.1-flash-gguf` | 430c6440ef58ddb561e43d8e7b13ecc0e4a8cc2a | 2026-09-11 | 2,441.8 | mit | Flash, 1017, 1214 |
+| `ggml-org/DeepSeek-V4.1-Flash-1017-GGUF` | 6bc1f89d4b7ae7125ce9a795ea20ef6b5d0e8099 | 2026-11-07 | 606.0 | mit | 1017 |
+| `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF` | 65d53bc8be65123e255ff02f3ded958b6dbf54fd | 2026-10-23 | 489.6 | mit | 1017 |
+| `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF` | 54229d38d588a66d1c6cff08af7b281b9326c656 | 2026-11-02 | 171.1 | mit | 1017 |
+| `mlx-community/DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp` | 8dcf1c38117b3cdcc7acbe2602848a732f1af33e | 2026-12-14 | 476.8 | mit | 1214 |
+| `mlx-community/DeepSeek-V4.1-Flash-1214-oQ4e-mtp` | 5e2a5e838c9ab26be3567667428da2a04256b116 | 2026-12-14 | 402.4 | mit | 1214 |
+| `mlx-community/DeepSeek-V4.1-Flash-1214-oQ2.5e-mtp` | 8e6d4366a0f4612bcccc081f8ee749c74b385de4 | 2026-12-14 | 319.2 | mit | 1214 |
+| `mlx-community/DeepSeek-V4.1-Flash-1214-oQ2e-mtp` | 5dc96fd188cd883f89df1ee9579cf72af67c58ea | 2026-12-14 | 291.8 | mit | 1214 |
+| `Xylolabs/DeepSeek-V4.1-Flash-1214-MLX-3bit` | a24126edfa4b68723a8ffaac61a51732a2f8090d | 2026-12-14 | 354.9 | mit | 1214 |
+| `Xylolabs/DeepSeek-V4.1-Flash-1214-MLX-4bit` | 28221a6927d759931d466e37a57e7e8ea955b9e3 | 2026-12-14 | 402.4 | mit | 1214 |
+| `nvidia/DeepSeek-V4.1-Flash-1017-NVFP4` | 3ae9c0d3fbbea5370bd06e679d22044db15883f1 | 2026-10-30 | 399.5 | mit | 1017 |
+| `LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` | 9f00b9b97b1f611a0024882cdcc941186a6a00e6 | 2026-12-14 | 399.5 | mit | 1214 |
+| `intel-ai/DeepSeek-V4.1-Flash-1214-MXFP4-AutoRound` | e54d252f14cb0022f0b1bf67885e1fc403309cfa | 2026-12-15 | 475.5 | mit | 1214 |
+| `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-GGUF` | 71e3c41e1e7979bdb529d7431e1622908b88b0dc | 2026-10-26 | 93.9 | mit | 1017 |
+| `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-MXFP4` | f513f136706d379d0f3fda6e674291c1bbbe8408 | 2026-10-24 | 151.6 | mit | 1017 |
+| `patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-domain-masks` | efcb475f0914b42468dd1d9d47ee59750bd589fc | 2026-11-04 | < 0.01 (keep-set JSON files only) | mit | 1017 |
+| `LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E` | 76ced425f1b8200e0aae6f9a926d23396275e210 | 2026-09-11 | 196.4 | mit | Flash |
+| `LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E` | f792019bcb369768220f01088f0f7af230786982 | 2026-09-11 | 207.6 | mit | Flash |
+| `jackmaxwil/DeepSeek-V4.1-Flash-REAP-50` | 7cbd0a6f561a124be98a13b0e111f384a6f9be18 | 2026-11-08 | 340.7 | mit | 1017 |
+| `jackmaxwil/DeepSeek-V4.1-Flash-REAP-75` | 9b26ba8c3ee747b3bd5cb31037854f9a52653298 | 2026-11-08 | 273.4 | mit | 1017 |
+| `kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw` | 3c36b03fb951ac360c862c2aeeb808341bc3e94e | 2026-12-16 | 136.9 | mit | an EXL3 build of 1214 |
+| `vanch007/DeepSeek-V4.1-Flash-1214-REAP160-3bit-DSpark-Uncensored-oMLX` | a4fb005fd8eb71d1b44413b140a249b48256a5d5 | 2026-12-15 | 206.0 | mit | 1214 |
+
+Notes:
+- The REAP names encode the kept experts per layer (e.g. 192 of 384) or the pruned percentage
+  (`REAP-50`, `REAP-75`); this reading of the names is INFERRED, not checked against the configs.
+- Pruned 1214 builds exist only from community uploaders (last two rows); none from the REAP or
+  KEEP authors was found. The KEEP repository README (github.com/IST-DASLab/keep-engine, default
+  branch, 2026-12-17) reads "Code coming soon."
+- The smallest weight repo above is 93.9 GiB (`REAP192-GGUF`, all files); no row fits a 32 GB or
+  64 GB unified-memory machine (arithmetic on the sizes above).
 
 ## Open questions
 
