@@ -77,6 +77,18 @@ def test_colab_available_uses_same_auth(tmp_path, monkeypatch):
     assert ok and calls == [["colab", "--auth", "adc", "usage"]]
 
 
+@pytest.mark.parametrize("text,billed", [
+    ("[colab] Creating session 'x'...\n[colab] Allocation request for A100 timed out. Run `colab sessions`\n", 0.0),
+    ("[colab] Creating session 'x'...\n[colab] Backend returned HTTP 502 while allocating A100. If this\n", 0.0),
+    ("[colab] Creating session 'x'...\n[colab] Session ready\nloading model\n[colab] Allocation request for\n", 0.5),
+    ("", 0.5),
+])
+def test_colab_bills_nothing_when_no_runtime_assigned(tmp_path, text, billed):
+    log = tmp_path / "job.log"
+    log.write_text(text)
+    assert ColabCLIProvider(ledger=ledger(tmp_path)).billable_hours(log, 0.5) == billed
+
+
 def test_local_provider_runs_and_logs(tmp_path):
     script = tmp_path / "job.py"
     script.write_text("print('ok')\n")

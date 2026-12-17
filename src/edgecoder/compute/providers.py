@@ -75,6 +75,10 @@ class Provider(ABC):
     def fetch(self, job: JobSpec, job_id: str, dest: Path) -> list[Path]:  # download artifacts hook
         return []
 
+    def billable_hours(self, log: Path, hours: float) -> float:
+        """Hours to charge. Default: all wall time (conservative)."""
+        return hours
+
     def launch(self, job: JobSpec, dry_run: bool = True) -> JobResult | list[str]:
         job_id = f"{job.name}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}"
         cmd = self.command(job, job_id)
@@ -102,7 +106,9 @@ class Provider(ABC):
             finally:
                 self.cleanup(job_id)
             hours = (time.time() - t0) / 3600
-            self.ledger.commit(job_id, hours=hours, note=f"rc={rc}")
+            billed = self.billable_hours(out, hours)
+            note = f"rc={rc}" if billed == hours else f"rc={rc}; no runtime assigned, {hours:.3f} h not billed"
+            self.ledger.commit(job_id, hours=billed, note=note)
         return JobResult(job_id, rc, hours, out, cmd)
 
 
@@ -126,6 +132,21 @@ class ColabCLIProvider(Provider):
 
     def _base(self):
         return ["colab", *(["--auth", self.auth] if self.auth else [])]
+
+    # Messages colab-cli 0.8.1 prints when the runtime request fails before any VM is assigned.
+    _NO_RUNTIME = ("Allocation request for", "while allocating")
+
+    def billable_hours(self, log, hours):
+        """Zero only when the log shows the allocation failed and nothing else happened; otherwise all
+        wall time (conservative)."""
+        try:
+            lines = [ln for ln in Path(log).read_text(errors="ignore").splitlines() if ln.strip()]
+        except OSError:
+            return hours
+        if 1 <= len(lines) <= 3 and lines[0].startswith("[colab] Creating session") and \
+                any(m in lines[-1] for m in self._NO_RUNTIME) and all(ln.startswith("[colab]") for ln in lines):
+            return 0.0
+        return hours
 
     def available(self):
         if shutil.which("colab") is None:
