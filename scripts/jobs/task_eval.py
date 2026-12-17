@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Task-level evaluation of routing variants (active-expert policies, expert expert subsets) on an HF MoE.
+"""Task-level evaluation of routing variants (active-expert policies, expert subsets) on an HF MoE.
 
 A self-contained job script: it runs unchanged on a fresh remote VM (via edgecoder.compute, e.g.
 `colab run`) or locally. For every variant it:
@@ -174,7 +174,11 @@ def calib_windows(tok, sources: list[str], spec: dict, offset: int, smoke: bool)
     from edgecoder.data.sources import SOURCES, build_sequences
 
     n, L = spec["n_windows"], spec["seq_len"]
-    missing = [s for s in sources if s not in SOURCES]
+    v2 = set()
+    if spec.get("use_v2_sources"):  # opt-in: enabling it runs the optional sets that need v2 sources (more CU)
+        from edgecoder.data.sources_v2 import SOURCES_V2
+        v2 = {s for s in sources if s in SOURCES_V2}
+    missing = [s for s in sources if s not in SOURCES and s not in v2]
     if missing:
         raise KeyError(missing[0])
     if spec.get("split_windows_across_sources"):  # equal calibration tokens per set, whatever the source count
@@ -184,7 +188,11 @@ def calib_windows(tok, sources: list[str], spec: dict, offset: int, smoke: bool)
         return torch.randint(0, tok.vocab_size, (2, 32), generator=g)
     parts = []
     for s in sources:
-        ids = build_sequences(SOURCES[s], tok, L, offset + n, 0)["calib"]
+        if s in v2:
+            from edgecoder.data.sources_v2 import build_sequences_v2
+            ids = build_sequences_v2(s, tok, L, offset + n, 0)["calib"]
+        else:
+            ids = build_sequences(SOURCES[s], tok, L, offset + n, 0)["calib"]
         parts.append(ids[offset:offset + n])
     return torch.cat(parts)
 

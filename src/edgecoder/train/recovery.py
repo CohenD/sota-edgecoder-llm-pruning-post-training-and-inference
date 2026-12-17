@@ -1,4 +1,4 @@
-"""Cheap capability recovery for a modified MoE (expert expert subsets, reduced k), trained in place.
+"""Cheap capability recovery for a modified MoE (expert subsets, reduced k), trained in place.
 
 The modified model is the routed model as currently configured on a `RoutingController`
 (policy, per-layer policies and keep-masks). The teacher is the *unmodified* model, obtained from

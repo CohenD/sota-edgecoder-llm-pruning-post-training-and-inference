@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -309,3 +310,22 @@ def test_ngram_overlap_group_filter_keeps_group_specific_ngrams():
     # the 7 n-grams inside `common` occur in 3 groups and are ignored; the 7 inside range(0, 10) and the 3 that
     # straddle the boundary occur only in group "a"
     assert only_specific == 10 / 17
+
+
+def test_task_eval_v2_sources_are_opt_in():
+    """G002 must not silently enable the optional v2-source sets (they cost extra CU)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "task_eval", Path(__file__).resolve().parents[1] / "scripts" / "jobs" / "task_eval.py")
+    te = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(te)
+
+    class Tok:
+        vocab_size = 100
+
+    base = {"n_windows": 2, "seq_len": 32}
+    with pytest.raises(KeyError):
+        te.calib_windows(Tok(), ["agentic_v2"], base, 0, smoke=True)
+    ids = te.calib_windows(Tok(), ["agentic_v2"], {**base, "use_v2_sources": True}, 0, smoke=True)
+    assert ids.shape == (2, 32)

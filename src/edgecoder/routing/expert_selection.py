@@ -1,4 +1,4 @@
-"""Static expert expert subsets from calibration data, and per-layer active-expert budgets.
+"""Static expert subsets from calibration data, and per-layer active-expert budgets.
 
 `ExpertObserver` hooks the `experts` module of every MoE block (transformers-5 contract
 `experts(hidden, indices, weights)`) and accumulates, per layer and expert, over the tokens routed

@@ -1,9 +1,10 @@
-# G002: task-level comparison of expert expert subset criteria at equal resident expert count (MiniCPM5 proxy).
+# G002: task-level comparison of expert subset criteria at equal resident expert count (MiniCPM5 proxy).
 # Job script: scripts/jobs/task_eval.py. Launch through edgecoder.compute (budget-enforced), one session per tier,
 # selecting variants with --variants. Every set keeps the same number of experts in every layer.
 #   criteria: random (3 seeds), frequency / contribution on code vs general calibration text, sink protection,
 #   per-request sets from each prompt's own prefill routing, non-uniform static k per layer (tier C).
-#   Slots that need inputs not yet available are skipped automatically (agentic_v2 source) or carry a
+#   Slots that need inputs not enabled are skipped automatically (agentic_v2 source, unless
+#   keep_sets.use_v2_sources is set to true; that adds CU) or carry a
 #   placeholder parameter (mask_bypass.min_kept_mass) to be replaced before launch.
 # Datasets: EvalPlus HumanEval+/MBPP+ (code), LiveCodeBench release_v6 problems dated >= 2025-01-01 (code,
 # compact harness, not the official evaluator), GSM8K (300, maths), MMLU (20 per subject, letter logits).
