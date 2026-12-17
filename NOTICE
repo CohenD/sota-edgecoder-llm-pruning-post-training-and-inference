@@ -18,6 +18,31 @@ Datasets (pinned revisions in src/edgecoder/data/sources.py):
   - Salesforce/wikitext (wikitext-103-raw-v1) ....... CC-BY-SA-3.0 (attribution, share-alike)
   - qiaojin/PubMedQA (pqa_labeled) .................. MIT
   - coastalcph/lex_glue (scotus) .................... CC-BY-4.0 (attribution)
+  - ise-uiuc/Magicoder-OSS-Instruct-75K @ 5f839b1f .. MIT
+
+Evaluation and recovery-training data (pinned revisions in configs/experiments/g00*.yaml; license
+tags as listed on the Hugging Face Hub on 2026-12-17):
+  - evalplus HumanEval+ / MBPP+ (via evalplus==0.3.1)  Apache-2.0
+  - livecodebench/code_generation_lite @ 0fe84c39 ... "cc" (variant not stated on the Hub; check the card)
+  - openai/gsm8k @ 740312ad ......................... MIT
+  - cais/mmlu @ c30699e8 ............................ MIT
+  - bigcode/self-oss-instruct-sc2-exec-filter-50k @ 356bb069
+                                                       ODC-By-1.0 (attribution)
+
+Datasets and code referenced by the v2 sources (src/edgecoder/data/sources_v2.py; read at run time, not
+redistributed):
+  - SWE-bench/SWE-smith-trajectories @ 08e109b4a59eaeebf80e4675cd125d42e7ac99a4 (tool split, two shards)
+                                                       MIT
+  - nebius/SWE-rebench-V2 @ d7608f017a29ab256400ad4b73d5248d97204966
+                                                       CC-BY-4.0 (attribution: Badertdinov, Nekrashevich,
+                                                       Shevtsov, Golubev, "SWE-rebench V2", arXiv:2602.23866).
+                                                       Only Python tasks from repositories whose recorded
+                                                       license is permissive (MIT, BSD, Apache-2.0, ISC, ...)
+                                                       are used; that code stays under its own license.
+  - PyPI source distributions listed in src/edgecoder/data/manifests/code_post_v2.json (package, version,
+    sdist sha256). Each package keeps its own permissive license, recorded per entry.
+  - SWE-bench/SWE-bench_Verified @ 78f471bf655a3137b2e8a75af1501690ec009ec3: repository names only, used to
+    exclude benchmark repositories (no license is declared on the dataset card at this revision).
 
 Software dependencies (installed separately, not vendored):
   - PyTorch (BSD-3-Clause), Hugging Face transformers / datasets / huggingface_hub /
