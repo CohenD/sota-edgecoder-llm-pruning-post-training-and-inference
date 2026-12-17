@@ -3,7 +3,7 @@
 Version 1 (`edgecoder.data.sources`) is kept unchanged for reproducing earlier runs. Version 2 differs in:
 
 * **Split unit.** Agentic and code sources are split by *repository* (`repo_split`, a `doc_split` hash of the
-  normalised ``owner/name`` with its own salt). One salt is shared by every repository-keyed source, so a
+  repository name without its owner, with its own salt, so renamed repositories stay on one side). One salt is shared by every repository-keyed source, so a
   repository lands on the same side everywhere: agentic calibration and code evaluation are repo-disjoint too.
 * **Benchmark exclusion.** Repositories of SWE-bench Verified are dropped from every split.
 * **Agentic windows.** The system message (tool documentation) and the first user message (the fixed
@@ -38,7 +38,9 @@ from edgecoder.data.sources import SOURCES as SOURCES_V1
 from edgecoder.data.sources import build_sequences as build_sequences_v1
 from edgecoder.data.sources import doc_split
 
-REPO_SALT = "edgecoder-v2-repo"
+# v2.1: the split key is the repository *name* without its owner (see `split_key`). v2.0 used "edgecoder-v2-repo"
+# with the full owner/name, which put renamed repositories (old and new owner) on opposite sides.
+REPO_SALT = "edgecoder-v2.1-repo"
 MANIFEST_DIR = Path(__file__).with_name("manifests")
 
 # SPDX identifiers accepted as permissive for code text.
@@ -53,6 +55,7 @@ SWE_BENCH_VERIFIED_REPOS = frozenset({
     "psf/requests", "pydata/xarray", "pylint-dev/pylint", "pytest-dev/pytest", "scikit-learn/scikit-learn",
     "sphinx-doc/sphinx", "sympy/sympy",
 })
+_SWE_BENCH_VERIFIED_NAMES = frozenset(r.split("/", 1)[1] for r in SWE_BENCH_VERIFIED_REPOS)
 
 
 # ---- repository keys and splits -----------------------------------------------------------------------------
@@ -73,9 +76,44 @@ def repo_key(name: str) -> str:
     return s.lower()
 
 
+def split_key(repo: str) -> str:
+    """The split unit: the repository name without its owner.
+
+    GitHub transfers and renames change the owner (e.g. ``pipxproject/pipx`` -> ``pypa/pipx``), and datasets record
+    whichever name was current. Keying on the name alone keeps both forms on one side. Unrelated repositories that
+    share a name are merged into one unit, which only makes the split more conservative.
+    """
+    return repo_key(repo).split("/", 1)[1]
+
+
+def _pinned_eval_names() -> frozenset[str]:
+    """Names of the repositories behind the evaluation-only post-cutoff set: they are evaluation-side everywhere."""
+    try:
+        entries = json.loads((MANIFEST_DIR / "code_post_v2.json").read_text())
+    except FileNotFoundError:
+        return frozenset()
+    entries = entries["entries"] if isinstance(entries, dict) else entries
+    return frozenset(split_key(e["repo"]) for e in entries)
+
+
+PINNED_EVAL_NAMES = _pinned_eval_names()
+
+
 def repo_split(repo: str, calib_fraction: float = 0.5) -> str:
-    """'calib' or 'eval' for a repository; the same answer in every repository-keyed source."""
-    return doc_split(repo_key(repo), calib_fraction, salt=REPO_SALT)
+    """'calib' or 'eval' for a repository; the same answer in every repository-keyed source and for every owner.
+
+    Repositories of the evaluation-only post-cutoff set (`PINNED_EVAL_NAMES`) are always 'eval', so no copy of them,
+    under any owner, reaches a calibration split.
+    """
+    key = split_key(repo)
+    if key in PINNED_EVAL_NAMES:
+        return "eval"
+    return doc_split(key, calib_fraction, salt=REPO_SALT)
+
+
+def is_benchmark_repo(repo: str) -> bool:
+    """True for SWE-bench Verified repositories, matched by name so renamed or forked copies are excluded too."""
+    return split_key(repo) in _SWE_BENCH_VERIFIED_NAMES
 
 
 def _rank(s: str, salt: str = REPO_SALT) -> int:
@@ -203,7 +241,7 @@ def _load_smith(src: SourceV2) -> Iterator[Doc]:
             continue
         seen.add(iid)
         repo = repo_key(iid)
-        if repo in SWE_BENCH_VERIFIED_REPOS:
+        if is_benchmark_repo(repo):
             continue
         msgs = json.loads(ex["messages"]) if isinstance(ex["messages"], str) else ex["messages"]
         text, asst = render_trajectory(msgs)
@@ -322,7 +360,7 @@ def _load_rebench(src: SourceV2) -> Iterator[Doc]:
             if ex["language"] != lang or ex["license"] not in PERMISSIVE_LICENSES:
                 continue
             repo = repo_key(ex["repo"])
-            if repo in SWE_BENCH_VERIFIED_REPOS:
+            if is_benchmark_repo(repo):
                 continue
             yield repo, str(ex["created_at"])[:10], ex["instance_id"], render_patch(ex["patch"])
 

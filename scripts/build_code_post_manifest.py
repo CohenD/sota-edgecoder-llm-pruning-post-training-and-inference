@@ -26,14 +26,13 @@ from edgecoder.data.sources_v2 import (
     MANIFEST_DIR,
     PERMISSIVE_LICENSES,
     SOURCES_V2,
-    SWE_BENCH_VERIFIED_REPOS,
     _hf_file,
     fetch_sdist,
     files_diff,
+    is_benchmark_repo,
     known_lines,
     pypi_license_is_permissive,
     render_patch,
-    repo_key,
     repo_split,
     sdist_text_files,
 )
@@ -68,7 +67,7 @@ def candidate_repos() -> dict[str, str]:
         if r["language"] == "python" and r["license"] in PERMISSIVE_LICENSES:
             out.setdefault(r["repo"], r["license"])
     return {r: lic for r, lic in sorted(out.items())
-            if repo_key(r) not in SWE_BENCH_VERIFIED_REPOS and repo_split(r) == "eval"}
+            if not is_benchmark_repo(r) and repo_split(r) == "eval"}
 
 
 def main() -> int:

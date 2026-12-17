@@ -34,7 +34,8 @@ def test_repo_key_normalises_all_forms():
 
 def test_repo_split_is_doc_split_of_the_key_and_consistent_across_forms():
     for name in ["getmoto/moto", "pandas-dev/pandas", "a/b", "tox-dev/pipdeptree"]:
-        expect = doc_split(name, 0.5, salt=s2.REPO_SALT)
+        key = s2.split_key(name)
+        expect = "eval" if key in s2.PINNED_EVAL_NAMES else doc_split(key, 0.5, salt=s2.REPO_SALT)
         assert s2.repo_split(name) == expect
         assert s2.repo_split(name.replace("/", "__") + ".deadbeef.pr_1") == expect
     sides = {s2.repo_split(f"o{i}/r{i}") for i in range(50)}
@@ -329,3 +330,28 @@ def test_task_eval_v2_sources_are_opt_in():
         te.calib_windows(Tok(), ["agentic_v2"], base, 0, smoke=True)
     ids = te.calib_windows(Tok(), ["agentic_v2"], {**base, "use_v2_sources": True}, 0, smoke=True)
     assert ids.shape == (2, 32)
+
+
+def test_renamed_repositories_share_a_side():
+    """Review finding: owner renames/transfers (old and new name in different datasets) must not straddle the split."""
+    pairs = [("pipxproject/pipx", "pypa/pipx"), ("ericmjl/pyjanitor", "pyjanitor-devs/pyjanitor"),
+             ("rare-technologies/smart_open", "piskvorky/smart_open"), ("arrow-py/arrow", "crsmithdev/arrow"),
+             ("packit/packit", "packit-service/packit"), ("iterative/dvc", "someone/dvc")]
+    for a, b in pairs:
+        assert s2.repo_split(a) == s2.repo_split(b), (a, b)
+
+
+def test_post_cutoff_repositories_are_eval_side_under_every_owner():
+    import json
+    m = json.loads((s2.MANIFEST_DIR / "code_post_v2.json").read_text())
+    entries = m["entries"] if isinstance(m, dict) else m
+    assert len(s2.PINNED_EVAL_NAMES) == len({s2.split_key(e["repo"]) for e in entries}) > 0
+    for e in entries:
+        assert s2.repo_split(e["repo"]) == "eval"
+        assert s2.repo_split("some-old-owner/" + s2.split_key(e["repo"])) == "eval"
+
+
+def test_benchmark_repositories_are_excluded_by_name():
+    assert s2.is_benchmark_repo("pallets/flask")
+    assert s2.is_benchmark_repo("a-fork/flask")
+    assert not s2.is_benchmark_repo("pallets/click-extra")
