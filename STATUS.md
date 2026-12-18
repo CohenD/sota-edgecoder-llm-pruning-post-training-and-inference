@@ -1,7 +1,17 @@
 # STATUS
 
-_Last updated: 2026-12-17 (session 1, day 2). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-18 (session 1, day 3). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
+
+## Added 2026-12-18
+- **Data v2.1:** repository split keyed on the repository name, so a renamed or forked repository
+  cannot land on both sides. Post-cutoff evaluation repositories are pinned to the evaluation side.
+  SWE-bench Verified repositories are excluded by name (`94d8c70`).
+- **CPU-only follow-up runs** (0 GPU credits): a speculative-decoding identity check on a CPU
+  proxy, seed replication for an earlier control, reruns of the agentic-domain analyses on data
+  v2.1, and one flagship study on streamed DeepSeek-V4.1 weights. Results are private until the
+  owner reviews them.
+- **GPU work** is still blocked on the owner accepting the Colab terms.
 
 ## Added 2026-12-17
 - **Bash outbound guard rewrite** committed after three independent review rounds (`296fdf8`;
