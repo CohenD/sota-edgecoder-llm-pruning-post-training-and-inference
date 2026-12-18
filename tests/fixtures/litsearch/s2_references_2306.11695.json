@@ -1,0 +1,51 @@
+{
+ "offset": 0,
+ "next": 3,
+ "data": [
+  {
+   "citedPaper": {
+    "paperId": "95240dda409e28acccdc5cf619ad0c036cf4292d",
+    "externalIds": {
+     "ArXiv": "2310.17157",
+     "DBLP": "journals/corr/abs-2310-17157",
+     "DOI": "10.48550/arXiv.2310.17157",
+     "CorpusId": 260815690
+    },
+    "title": "Deja Vu: Contextual Sparsity for Efficient LLMs at Inference Time",
+    "venue": "International Conference on Machine Learning",
+    "year": 2023,
+    "citationCount": 431
+   }
+  },
+  {
+   "citedPaper": {
+    "paperId": "9b98ca94b7733feee1cff5c57596611ad35fa7aa",
+    "externalIds": {
+     "DBLP": "journals/corr/abs-2309-08520",
+     "ArXiv": "2309.08520",
+     "DOI": "10.48550/arXiv.2309.08520",
+     "CorpusId": 262013578
+    },
+    "title": "Scaling Laws for Sparsely-Connected Foundation Models",
+    "venue": "International Conference on Learning Representations",
+    "year": 2023,
+    "citationCount": 56
+   }
+  },
+  {
+   "citedPaper": {
+    "paperId": "110804428354df709b3693f9efc81946a9036ebf",
+    "externalIds": {
+     "DBLP": "journals/corr/abs-2309-04827",
+     "ArXiv": "2309.04827",
+     "DOI": "10.48550/arXiv.2309.04827",
+     "CorpusId": 261682169
+    },
+    "title": "Neurons in Large Language Models: Dead, N-gram, Positional",
+    "venue": "Annual Meeting of the Association for Computational Linguistics",
+    "year": 2023,
+    "citationCount": 120
+   }
+  }
+ ]
+}

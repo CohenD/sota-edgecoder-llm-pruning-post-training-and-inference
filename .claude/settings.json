@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(pytest:*)",
+      "Bash(.venv/bin/python -m pytest:*)",
+      "Bash(ruff check:*)",
+      "Bash(.venv/bin/ruff check:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(edgecoder-inventory:*)",
+      "Bash(edgecoder-feasibility:*)",
+      "Bash(colab sessions)",
+      "Bash(colab usage)",
+      "Bash(nvidia-smi:*)",
+      "Bash(df -h:*)",
+      "Bash(free -g:*)",
+      "mcp__huggingface__hf_whoami",
+      "mcp__huggingface__hub_repo_details",
+      "mcp__huggingface__hf_fs",
+      "mcp__arxiv",
+      "mcp__deepwiki__read_wiki_structure",
+      "mcp__deepwiki__read_wiki_contents",
+      "mcp__deepwiki__ask_wiki_question",
+      "Bash(python3 -I scripts/private_sync.py:*)",
+      "Bash(python3 scripts/private_sync.py:*)",
+      "Bash(scripts/sandbox_run.sh:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/credentials*.json)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.cache/huggingface/token)",
+      "Bash(colab pay:*)",
+      "Bash(gcloud billing:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "huggingface",
+    "arxiv",
+    "deepwiki"
+  ],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*|WebSearch|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/mcp_outbound_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash_outbound_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/scripts/private_sync.py\" autosave",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/scripts/private_sync.py\" autosave",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "DO_NOT_TRACK": "1",
+    "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"
+  }
+}

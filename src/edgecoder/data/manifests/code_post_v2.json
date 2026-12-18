@@ -1,0 +1,555 @@
+{
+ "description": "Pairs of PyPI source releases, both uploaded in [date_from, date_to), of evaluation-side code_v2 repositories",
+ "date_from": "2026-11-19",
+ "date_to": "2026-12-17",
+ "built_at": "2026-12-17T04:46:41+00:00",
+ "candidate_source": "nebius/SWE-rebench-V2@d7608f017a29ab256400ad4b73d5248d97204966",
+ "skipped": {
+  "no_pypi_link": 102,
+  "license": 5,
+  "releases": 148,
+  "empty": 3
+ },
+ "entries": [
+  {
+   "repo": "CrossGL/crosstl",
+   "package": "crosstl",
+   "license": "Apache-2.0",
+   "pypi_license": "Apache-2.0",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "3.8.0",
+    "upload": "2026-11-20T23:16:14.532776Z",
+    "url": "https://files.pythonhosted.org/packages/6f/53/ccb2e002469deac354d6e2e6bdb20860d85b448660a67dd1542b9bdf23ee/crosstl-3.8.0.tar.gz",
+    "sha256": "988430efda57ce8e8c9a43baa969e3af6f2330232b2fe1f1e0bbb95b81f57355"
+   },
+   "new": {
+    "version": "3.9.0",
+    "upload": "2026-11-26T04:59:53.183246Z",
+    "url": "https://files.pythonhosted.org/packages/42/c1/42336189b310caf7483554277117bf47d41d4df299dc62f4d89e300673ea/crosstl-3.9.0.tar.gz",
+    "sha256": "1e549e008d123d7a578366704040514aedc725cf2fe9686266352e19c76618e7"
+   },
+   "rendered_chars": 1825544
+  },
+  {
+   "repo": "GoogleCloudPlatform/cloud-sql-python-connector",
+   "package": "cloud-sql-python-connector",
+   "license": "Apache-2.0",
+   "pypi_license": "Apache-2.0",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "1.24.1",
+    "upload": "2026-11-23T22:36:22.379308Z",
+    "url": "https://files.pythonhosted.org/packages/c3/e9/351cc4aba0393fd8838ad96ea3c074670734c744294f60233e3a0f45f3c3/cloud_sql_python_connector-1.24.1.tar.gz",
+    "sha256": "d9119c3388d6ee0bc10a358f634748809be4133dc42784ff1d61e205fbfa37f8"
+   },
+   "new": {
+    "version": "1.24.3",
+    "upload": "2026-12-14T22:52:25.501685Z",
+    "url": "https://files.pythonhosted.org/packages/15/9c/55e90b43a395a5a25ade495f91622a4944159a0529e1c348eb815e8d990a/cloud_sql_python_connector-1.24.3.tar.gz",
+    "sha256": "dc9e2d72962dcbb5d8832a2da7d111bd68e942704c20b804ff86d939b14b3b6c"
+   },
+   "rendered_chars": 27783
+  },
+  {
+   "repo": "GridTools/gt4py",
+   "package": "gt4py",
+   "license": "BSD-3-Clause",
+   "pypi_license": "BSD-3-Clause",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "1.2.6",
+    "upload": "2026-11-24T12:53:11.120073Z",
+    "url": "https://files.pythonhosted.org/packages/3e/83/45acb37c7ceabbc0a5ca60129f203d20885b813563930220e5f2bdabfae8/gt4py-1.2.6.tar.gz",
+    "sha256": "65c32f3aaa78af05d476ec29e1be673c02f813e3ccabf86f16718cf90f486b32"
+   },
+   "new": {
+    "version": "1.2.7",
+    "upload": "2026-12-10T15:31:37.016209Z",
+    "url": "https://files.pythonhosted.org/packages/14/1c/cd129777da5dad30faf0dcbbd9b025fdcc2f7e1f254a060a34bb315a3edf/gt4py-1.2.7.tar.gz",
+    "sha256": "00db20c11b8a0c9defc7b602c38bc8bd1797530f7fb741b8a2d6e0539aab2d19"
+   },
+   "rendered_chars": 45840
+  },
+  {
+   "repo": "Quantum-Accelerators/quacc",
+   "package": "quacc",
+   "license": "BSD-3-Clause",
+   "pypi_license": "BSD-3",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "1.11.0",
+    "upload": "2026-11-29T15:45:02.726064Z",
+    "url": "https://files.pythonhosted.org/packages/45/e6/bb7425df1211dc07bb48e8510e659e233ed2ddca03b4904ea7623e48ad88/quacc-1.11.0.tar.gz",
+    "sha256": "af159780251d8042ab1cb5b480863decccc0fbb80e357d45dd972a4cfe7c3433"
+   },
+   "new": {
+    "version": "1.13.0",
+    "upload": "2026-12-12T23:41:52.811961Z",
+    "url": "https://files.pythonhosted.org/packages/c5/bf/df32c1508c7b08c59efb793fd65deeeaa02e52a3ff8b36567234ade1e752/quacc-1.13.0.tar.gz",
+    "sha256": "baea2cf58b500fe01a98662e655063727d89443508049a42c5cdda902a55c229"
+   },
+   "rendered_chars": 2016
+  },
+  {
+   "repo": "aiogram/aiogram",
+   "package": "aiogram",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "3.33.0",
+    "upload": "2026-11-19T22:14:06.840925Z",
+    "url": "https://files.pythonhosted.org/packages/f9/3c/33013d581be7ad987da17e1f29378eec887772948ea1dce7b022b0f96ed2/aiogram-3.33.0.tar.gz",
+    "sha256": "f865566ddfdeac534f65d700b695cfe9b60645b837546946464a2bdb422a01a2"
+   },
+   "new": {
+    "version": "3.34.0",
+    "upload": "2026-11-22T21:55:26.255508Z",
+    "url": "https://files.pythonhosted.org/packages/d8/92/e2afbfee7c58f72bd4578e00926ab27b9f906d35e7a8eb780d14dd6abbd4/aiogram-3.34.0.tar.gz",
+    "sha256": "7b2dd2f7396675339c8cd1338341a6f07633542ffcd67185e6eeb20519df5707"
+   },
+   "rendered_chars": 11349
+  },
+  {
+   "repo": "auth0/auth0-python",
+   "package": "auth0-python",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "6.11.0",
+    "upload": "2026-11-23T08:31:51.027235Z",
+    "url": "https://files.pythonhosted.org/packages/9f/2d/dabf81ace0142ae0f2d8aeb1e782cf71bc1c32f7afac81c8ab72c9a5e274/auth0_python-6.11.0.tar.gz",
+    "sha256": "130d24d41f2ce4df1310c1da649dbcb64d9573f7350eec3d2db882a3296e04f3"
+   },
+   "new": {
+    "version": "6.12.0",
+    "upload": "2026-12-09T15:25:52.346717Z",
+    "url": "https://files.pythonhosted.org/packages/7a/b4/c324b3ce352f75e702949ea9e1b027b51b9982b299771c5bab13839e22c7/auth0_python-6.12.0.tar.gz",
+    "sha256": "bd1fb472c7abdcf6203cf1eaa1b65eb66265fe219c004b714f15fa56d5bc9e7d"
+   },
+   "rendered_chars": 31309
+  },
+  {
+   "repo": "aws-cloudformation/cfn-lint",
+   "package": "cfn-lint",
+   "license": "MIT-0",
+   "pypi_license": "MIT-0",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "1.61.0",
+    "upload": "2026-11-19T22:48:21.770773Z",
+    "url": "https://files.pythonhosted.org/packages/9a/cd/82bc68b69eb8a1a6a09a88ad6a0b54e1990ea127665e4c9faa8b1ea0f4c9/cfn_lint-1.61.0.tar.gz",
+    "sha256": "a408e1ae0a059b1e8cdcd581c01545ebc99a40961e2edd2a1c0a77e463dcc922"
+   },
+   "new": {
+    "version": "1.63.0",
+    "upload": "2026-12-10T20:57:03.067256Z",
+    "url": "https://files.pythonhosted.org/packages/2a/18/a93b119ff7e5a3980b406b89dc939ca2e4e923e9972b95d5af496a51e2e5/cfn_lint-1.63.0.tar.gz",
+    "sha256": "3e3d1b0b5c9a1553398e60ca86da1ad5c16444f1927a325838a1a15cac16b39e"
+   },
+   "rendered_chars": 38294
+  },
+  {
+   "repo": "cogent3/cogent3",
+   "package": "cogent3",
+   "license": "BSD-3-Clause",
+   "pypi_license": "BSD-3-Clause",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "2026.12.6",
+    "upload": "2026-12-06T23:46:01.975598Z",
+    "url": "https://files.pythonhosted.org/packages/57/83/0087f007602726580fe966a59dcfc8d5ddf95b8fe97b8bb22f8ba382baab/cogent3-2026.12.6.tar.gz",
+    "sha256": "d7f3e4152d902d04417349606ef961e59cf4d23d3066150b8f8dbae8c7703e0a"
+   },
+   "new": {
+    "version": "2026.12.11",
+    "upload": "2026-12-11T03:44:25.862648Z",
+    "url": "https://files.pythonhosted.org/packages/1d/39/a121988245842ddfc01ec4a08b16216dc1c7ed410762906d62d5b6534919/cogent3-2026.12.11.tar.gz",
+    "sha256": "6e9f6cf9cfcf1e259f5d7ecd793f4d0ddc6a6b73876154ec6e066bea98e36570"
+   },
+   "rendered_chars": 5118
+  },
+  {
+   "repo": "facelessuser/soupsieve",
+   "package": "soupsieve",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "4.1.3",
+    "upload": "2026-11-20T12:58:27.613273Z",
+    "url": "https://files.pythonhosted.org/packages/82/77/d59ca6aa338bdd8d880234d15b7c466cb176e44502899a9df81ba2e13cd0/soupsieve-4.1.3.tar.gz",
+    "sha256": "13f70186c8f40bf8d0ff7bbab09a18fb149600b465269207b5e5b588f55fda08"
+   },
+   "new": {
+    "version": "4.1.5",
+    "upload": "2026-12-12T18:35:43.733126Z",
+    "url": "https://files.pythonhosted.org/packages/6a/1a/6be7f2948e3451db491bda7a8aaa4838d93c41953a3bc450ddba343b2038/soupsieve-4.1.5.tar.gz",
+    "sha256": "ecf116ecab8a6e45683751760e7b0808a830695ee0323ccb297bb25cb2f40646"
+   },
+   "rendered_chars": 3480
+  },
+  {
+   "repo": "facelessuser/wcmatch",
+   "package": "wcmatch",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "12.0.4",
+    "upload": "2026-11-20T13:18:10.541760Z",
+    "url": "https://files.pythonhosted.org/packages/96/3a/fd5e95b2c1c04e3874682f9796d06f7389e2a95ab581177800ca17e785fa/wcmatch-12.0.4.tar.gz",
+    "sha256": "23fe77fbfa3fff9e46f0f4a3d1891065270596774bd6131bd2f973fb822242a1"
+   },
+   "new": {
+    "version": "13.0.1",
+    "upload": "2026-12-15T03:51:24.885206Z",
+    "url": "https://files.pythonhosted.org/packages/49/3f/a6dd21e32032b6b73a00cf08b52ddfe391c51bd65d63175944a5281b5944/wcmatch-13.0.1.tar.gz",
+    "sha256": "66f772f5cc9d493c0444bd347cfae85dc4254742a45823d65e29f9c1ee201cf7"
+   },
+   "rendered_chars": 14178
+  },
+  {
+   "repo": "huggingface/transformers",
+   "package": "transformers",
+   "license": "Apache-2.0",
+   "pypi_license": "Apache 2.0 License",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "5.24.0",
+    "upload": "2026-11-21T12:24:32.616892Z",
+    "url": "https://files.pythonhosted.org/packages/ee/3b/1680200d94d5e567443223dce26f9c6c26c6366ce5232981923c6c01e9d6/transformers-5.24.0.tar.gz",
+    "sha256": "906cb8c3cb2123575e263962586a4d21a979ce97feeb95fe6aaf66fe6ae88bf3"
+   },
+   "new": {
+    "version": "5.27.1",
+    "upload": "2026-12-11T15:38:14.535678Z",
+    "url": "https://files.pythonhosted.org/packages/ff/fd/cdf354c9faffe2f2f1b5b3bc083dd489131472918d5c3a9cca695429ef45/transformers-5.27.1.tar.gz",
+    "sha256": "856be8089a0902c0f5e4fdeadd1b45ce214d91b1a4ade4fb7ad99d262e4e0c4f"
+   },
+   "rendered_chars": 854243
+  },
+  {
+   "repo": "joke2k/faker",
+   "package": "Faker",
+   "license": "MIT",
+   "pypi_license": "MIT License",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "40.55.0",
+    "upload": "2026-11-20T16:25:26.956506Z",
+    "url": "https://files.pythonhosted.org/packages/23/6e/ced38a7b8fe566b34b0d265d4d67917af28b9e3c2507736b9e8903fdbef1/faker-40.55.0.tar.gz",
+    "sha256": "5f8262694ca6ae1fbdc45c152ae78edb5fe15bde4fa5e4818d70cdb12217ab58"
+   },
+   "new": {
+    "version": "40.69.0",
+    "upload": "2026-12-02T18:34:45.463923Z",
+    "url": "https://files.pythonhosted.org/packages/72/22/c373b8a022703829f3aafe5dbc800b47d465b35626dcddea7a61004b1480/faker-40.69.0.tar.gz",
+    "sha256": "1ccba55ab7fcdd47cff18d9e6454130e700b3785c2d4723d66c8180e4883665e"
+   },
+   "rendered_chars": 5171
+  },
+  {
+   "repo": "mikedh/trimesh",
+   "package": "trimesh",
+   "license": "MIT",
+   "pypi_license": "The MIT License (MIT)",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "5.2.2",
+    "upload": "2026-11-22T02:23:11.480023Z",
+    "url": "https://files.pythonhosted.org/packages/98/38/e6dfd38aec853a6699a1fd765c68d47fdacdb562761d80a5dd0cef85f6d1/trimesh-5.2.2.tar.gz",
+    "sha256": "720b37ba1c72617c96fa1906cfd8beccd7abab808dbd63799d8600a0e95a891a"
+   },
+   "new": {
+    "version": "5.2.5",
+    "upload": "2026-12-12T16:38:26.166234Z",
+    "url": "https://files.pythonhosted.org/packages/fa/12/1169aba7b07f58af11dbb5b0dabb45336149d859c78cf42ad9fe71d694ca/trimesh-5.2.5.tar.gz",
+    "sha256": "3be5998490fcaaae275b6b1e06bf7d46797f429f1781b7548ebf470072f586cc"
+   },
+   "rendered_chars": 11791
+  },
+  {
+   "repo": "narwhals-dev/narwhals",
+   "package": "narwhals",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "2.30.0",
+    "upload": "2026-11-30T14:49:55.254718Z",
+    "url": "https://files.pythonhosted.org/packages/21/bd/32c2662552830d075410d310abde00955c1ade094f51e01ad250e15bc42f/narwhals-2.30.0.tar.gz",
+    "sha256": "ccd50c05e38f94ced64b2b0835c606d91f28d08b186dbec35e0a43a11a091dd5"
+   },
+   "new": {
+    "version": "2.31.0",
+    "upload": "2026-12-08T16:39:52.325350Z",
+    "url": "https://files.pythonhosted.org/packages/bd/9c/99e9985bc677f8ec846638c3ba2bc359ffa26f73bf5e598168b5dcfcd39d/narwhals-2.31.0.tar.gz",
+    "sha256": "f41ade477d3e252841b2dc89b6085933f598560859fc32413f8b0dab636a8aec"
+   },
+   "rendered_chars": 4306
+  },
+  {
+   "repo": "piskvorky/smart_open",
+   "package": "smart-open",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "9.0.6",
+    "upload": "2026-11-19T15:48:17.198996Z",
+    "url": "https://files.pythonhosted.org/packages/ef/f0/920ae89d6821020ce1a6fd63a9e93a23ffc9e9b20ccc2bcf467d83099814/smart_open-9.0.6.tar.gz",
+    "sha256": "64be5975c2642eba8649ff64217f9d75970ecae46b6001b87fec56b9ac450444"
+   },
+   "new": {
+    "version": "10.0.5",
+    "upload": "2026-12-16T09:38:35.441401Z",
+    "url": "https://files.pythonhosted.org/packages/b3/f2/c579d87251a9e779850aac0d97cd1620f67d63f45d171dd79ad57668909b/smart_open-10.0.5.tar.gz",
+    "sha256": "143b31bea04eb0e7459edace4ee34b5512c431270836d6b70cfd73e69b7b3afd"
+   },
+   "rendered_chars": 1157
+  },
+  {
+   "repo": "plotly/dash",
+   "package": "dash",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "4.5.1",
+    "upload": "2026-11-19T21:28:51.642202Z",
+    "url": "https://files.pythonhosted.org/packages/7c/31/5f38f45ac2e343278c42cd2970469b1370ea247a626f8f479c0371ca9a58/dash-4.5.1.tar.gz",
+    "sha256": "e0709a6784b69ee38b9c832c35d9013b4035c382034da1cce869bd626740f5c2"
+   },
+   "new": {
+    "version": "4.5.2",
+    "upload": "2026-11-27T19:58:26.729089Z",
+    "url": "https://files.pythonhosted.org/packages/88/eb/641728a89cec085856888c8f4d7cc47b49831e05e6bcf0cb067a517c010a/dash-4.5.2.tar.gz",
+    "sha256": "45315b145e51026ca6fdcf7026f0d118369ad73177b41430b1d7ebc01a283e2b"
+   },
+   "rendered_chars": 5085
+  },
+  {
+   "repo": "pyjanitor-devs/pyjanitor",
+   "package": "pyjanitor",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "0.32.80",
+    "upload": "2026-11-19T20:31:36.576174Z",
+    "url": "https://files.pythonhosted.org/packages/e8/5f/39af857abe88133f2cc8594076fdcd189d26d3c0c6b64cb823c67df37889/pyjanitor-0.32.80.tar.gz",
+    "sha256": "38911e9cfa66b0ce998a744cc2a38372a49cfaaf3796bf9615f6677ce8728697"
+   },
+   "new": {
+    "version": "0.32.86",
+    "upload": "2026-12-05T05:26:25.364206Z",
+    "url": "https://files.pythonhosted.org/packages/ad/ff/a98fa21603ef99380212ef09634967cddc781f239255e1631b787798af29/pyjanitor-0.32.86.tar.gz",
+    "sha256": "42022c86e80bbda04f52fe27cbfcfd6dc8591a27d5d15ea6d8f31f12aa9664d1"
+   },
+   "rendered_chars": 57622
+  },
+  {
+   "repo": "pypa/pipx",
+   "package": "pipx",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "1.19.0",
+    "upload": "2026-11-23T18:09:28.618594Z",
+    "url": "https://files.pythonhosted.org/packages/db/3d/987759d8bfeaa834a92fae4dd680849c36fa048c57fad7915012848c076e/pipx-1.19.0.tar.gz",
+    "sha256": "9db512f0553b81f3227ab2613fabefc4fde8a51b3834b11add3ff5a026191361"
+   },
+   "new": {
+    "version": "1.21.5",
+    "upload": "2026-12-15T00:18:52.420969Z",
+    "url": "https://files.pythonhosted.org/packages/c6/59/4e8430e6ffe6f36fbf75a40c08970d1d9c0dad97ffe9a41e5d866c3a9aba/pipx-1.21.5.tar.gz",
+    "sha256": "3f838158771e72b221f69b072e847572656556f1a198a6388651e4dafa55a32e"
+   },
+   "rendered_chars": 281983
+  },
+  {
+   "repo": "pypa/virtualenv",
+   "package": "virtualenv",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "21.15.10",
+    "upload": "2026-11-20T23:51:11.917791Z",
+    "url": "https://files.pythonhosted.org/packages/4b/4f/81cf486998b0529d4c591674de305287334258799b9bb115d8af09c44c91/virtualenv-21.15.10.tar.gz",
+    "sha256": "836c0e488f7f3e778bb279a8e1fff4bd76ec26ab029fe20e39abb1e26f2dcb73"
+   },
+   "new": {
+    "version": "21.18.1",
+    "upload": "2026-12-15T00:14:00.456165Z",
+    "url": "https://files.pythonhosted.org/packages/e5/d8/4b6a9b18aba5411b42b6064cba5e8fd1c9be8ee8e16b46bb7d18ad2df621/virtualenv-21.18.1.tar.gz",
+    "sha256": "a7bd065c3ac0c1d22f541065acfe4eb9ca047adac454d2585e8db0a77d4ce116"
+   },
+   "rendered_chars": 8051
+  },
+  {
+   "repo": "tefra/xsdata",
+   "package": "xsdata",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "26.11",
+    "upload": "2026-11-26T08:27:27.493287Z",
+    "url": "https://files.pythonhosted.org/packages/b5/00/3629df4c3e0a6c27402a1eb8e4afd702604a31ac5c42197dbb2f2354a9a3/xsdata-26.11.tar.gz",
+    "sha256": "50b7d5c99470a732c6182056d3dd4ca1908c8dc4232213555b81d47baaefe42e"
+   },
+   "new": {
+    "version": "26.12",
+    "upload": "2026-12-13T09:43:56.959140Z",
+    "url": "https://files.pythonhosted.org/packages/ee/7d/fc4b74a8bae9bdaffe343ef1206dc6944ee628caa1725c1aac05d13c34b4/xsdata-26.12.tar.gz",
+    "sha256": "f805b0dcd4e6cb499276ef321062bcb94f0933f4f00ba85215d878aa9a11466c"
+   },
+   "rendered_chars": 1575
+  },
+  {
+   "repo": "tox-dev/pipdeptree",
+   "package": "pipdeptree",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "4.2.16",
+    "upload": "2026-11-22T18:19:27.301796Z",
+    "url": "https://files.pythonhosted.org/packages/65/26/0061e43ebd0c11aa03cdf856a751c6dfeae0fff8ff62f1451cb071cdbcb5/pipdeptree-4.2.16.tar.gz",
+    "sha256": "3b4ab4a39472b8ec1e67f8d25b8c6c11f245c35cd5607af9103cec84d84e7885"
+   },
+   "new": {
+    "version": "4.2.23",
+    "upload": "2026-12-15T02:47:34.528183Z",
+    "url": "https://files.pythonhosted.org/packages/ac/47/fd52e6782e328ab577d434cfe240e5619f0dc38e33d388432c88aeaf844d/pipdeptree-4.2.23.tar.gz",
+    "sha256": "a201a27c3f9e763b68a5b7f6875747c95183fdca4d0d14fc4cdf61067993270c"
+   },
+   "rendered_chars": 799
+  },
+  {
+   "repo": "useblocks/sphinx-needs",
+   "package": "sphinx-needs",
+   "license": "MIT",
+   "pypi_license": "",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "9.3.0",
+    "upload": "2026-11-19T13:06:56.313588Z",
+    "url": "https://files.pythonhosted.org/packages/ea/ab/9e6f41ddefe0a51212b114268536dd945cb1a497746989ceeed2b81f9777/sphinx_needs-9.3.0.tar.gz",
+    "sha256": "b21f2576f1dfc8fb71241330636584a99eb44041c285f0c714e1bbb9d7d01e1d"
+   },
+   "new": {
+    "version": "9.4.0",
+    "upload": "2026-12-07T10:23:23.790714Z",
+    "url": "https://files.pythonhosted.org/packages/70/ef/7dfd41d3331c54055a5496d65563a64f7757d82f9c4693632b6b256dae1a/sphinx_needs-9.4.0.tar.gz",
+    "sha256": "9f473e947ddd1f1443d5d4028e5636019ebad92e9c03be4e733d4f44e6720a35"
+   },
+   "rendered_chars": 125787
+  },
+  {
+   "repo": "vacanza/holidays",
+   "package": "holidays",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "0.110.dev20261119030846",
+    "upload": "2026-11-19T03:10:53.007056Z",
+    "url": "https://files.pythonhosted.org/packages/ae/12/4f8fc8ecf885d47d646d79a951d79146a48358e62165837d22adf26c3635/holidays-0.110.dev20261119030846.tar.gz",
+    "sha256": "d8a101c922cdda40bb64975577897663c93e3225dc15f441929f1a6b899f6250"
+   },
+   "new": {
+    "version": "0.112.dev20261216183728",
+    "upload": "2026-12-16T18:39:58.106310Z",
+    "url": "https://files.pythonhosted.org/packages/d7/cd/8d6df72ce619259e61ffaad716cc610bd05b6d2bc301c6a18e9739841c27/holidays-0.112.dev20261216183728.tar.gz",
+    "sha256": "6983cb82c2932990e2286ab40b80b7f60d33427551c12dbce6333c896ea47e51"
+   },
+   "rendered_chars": 32202
+  },
+  {
+   "repo": "yt-dlp/yt-dlp",
+   "package": "yt-dlp",
+   "license": "Unlicense",
+   "pypi_license": "Unlicense",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "2026.11.19.232656.dev0",
+    "upload": "2026-11-19T23:31:54.706891Z",
+    "url": "https://files.pythonhosted.org/packages/54/a1/bb0750ae017ac8ba1a0183cf2fe7d556235f8b96ad7f6e088c320b0282a0/yt_dlp-2026.11.19.232656.dev0.tar.gz",
+    "sha256": "ce0cf545877645afc6673d82d6aa8d1348598dc0718b743320688b544dcfe554"
+   },
+   "new": {
+    "version": "2026.12.14.235905.dev0",
+    "upload": "2026-12-15T00:03:58.975973Z",
+    "url": "https://files.pythonhosted.org/packages/35/16/a1b26ea2bb1c08b1a5331530f000d05c31ef96750077fd7a9e90548d63c5/yt_dlp-2026.12.14.235905.dev0.tar.gz",
+    "sha256": "2e73a29be74ef49e8329e5fad1912f3707e9dffc9ab56b16c7d33129efd8fd45"
+   },
+   "rendered_chars": 69926
+  },
+  {
+   "repo": "yukinarit/pyserde",
+   "package": "pyserde",
+   "license": "MIT",
+   "pypi_license": "MIT License  Copyright (c) 2021 yukinarit  Permission is hereby granted, free of",
+   "pypi_classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "old": {
+    "version": "0.36.0",
+    "upload": "2026-12-06T15:51:13.536432Z",
+    "url": "https://files.pythonhosted.org/packages/8e/df/889c7e3482d0a16adeb77041bb8677fdf173e000784e03eb5e8e2898b90e/pyserde-0.36.0.tar.gz",
+    "sha256": "f920803a5360ed4208019ebe74252d9eb9772362463a1a7bcc1c89438d6a831c"
+   },
+   "new": {
+    "version": "0.37.0",
+    "upload": "2026-12-07T11:03:24.251156Z",
+    "url": "https://files.pythonhosted.org/packages/93/26/e8a2fa018bfcc12dfaef38cb5c50e1c70dcdf15b07e4792154f8d6a200a3/pyserde-0.37.0.tar.gz",
+    "sha256": "3d4d03223e8ba732f0774723892532f5a648cf944838b97e1da7feb255eed9e2"
+   },
+   "rendered_chars": 46621
+  },
+  {
+   "repo": "zauberzeug/nicegui",
+   "package": "nicegui",
+   "license": "MIT",
+   "pypi_license": "MIT",
+   "pypi_classifiers": [],
+   "old": {
+    "version": "4.1.0",
+    "upload": "2026-11-24T13:07:28.453713Z",
+    "url": "https://files.pythonhosted.org/packages/d0/5a/81ff137675699d6bc6dafec7c2b0fbe00c8861757df5f2df342ee4ae22cd/nicegui-4.1.0.tar.gz",
+    "sha256": "1091051139d52219e9a64108113a2a4d7d044a1c4d04351cd55b8c1a346b77d9"
+   },
+   "new": {
+    "version": "4.2.0",
+    "upload": "2026-12-11T14:46:01.554924Z",
+    "url": "https://files.pythonhosted.org/packages/34/a8/8b137a6699da2c16e5d0df4fd9f16d8f01b40480a6a882c0d118c09a54cb/nicegui-4.2.0.tar.gz",
+    "sha256": "9150a2325c9025c262f0115a2234dd70c48de000f3688ed53bf4f86a56f123a2"
+   },
+   "rendered_chars": 16103
+  }
+ ]
+}
