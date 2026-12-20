@@ -1,4 +1,4 @@
-"""Layer-adaptive static expert budgets and robust keep-set selection (method code, no data).
+"""Layer-adaptive static expert budgets and robust expert-subset selection (method code, no data).
 
 All functions work on per-layer calibration statistics with shape [L, E] (one row per MoE layer) or
 per-window statistics with shape [L, W, E]. They return integer per-layer budgets `k` (shape [L]) or
