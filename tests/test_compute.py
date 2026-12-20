@@ -41,9 +41,9 @@ def test_reserve_commit_and_caps(tmp_path):
 
 
 def test_unknown_rate_refused(tmp_path):
-    led = Ledger(tmp_path / "l.jsonl", approval=Approval(limit_cu=100, allowed=["colab/G4"]))
+    led = Ledger(tmp_path / "l.jsonl", approval=Approval(limit_cu=100, allowed=["colab/V100"]))
     with pytest.raises(UnknownRate):
-        led.reserve("g", "colab", "G4", 0.5)
+        led.reserve("g", "colab", "V100", 0.5)  # not in the rates table
 
 
 def test_colab_command_and_env_allowlist(tmp_path):

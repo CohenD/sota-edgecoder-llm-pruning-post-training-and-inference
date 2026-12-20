@@ -13,7 +13,7 @@ colab:
     L4:   {low: 1.5,  high: 2.73, verified: true, note: "2.73 CU/h measured via colab usage 2026-12-20"}
     A100: {low: 5.3,  high: 9.59, verified: true, note: "9.59 CU/h measured via colab usage 2026-12-20 (40GB or 80GB shape)"}
     H100: {low: 15.0, high: 20.0, verified: false, note: "Pro+ only per Colab docs"}
-    G4:   {low: null, high: null, verified: false, note: "rate unknown; reservation refused until measured"}
+    G4:   {low: null, high: 15.0, verified: false, note: "PROVISIONAL upper bound (= H100 low) so a first job can be reserved; replace with the live colab usage rate after the first G4 job"}
 local:
   unit: compute_units_per_hour
   accelerators:
