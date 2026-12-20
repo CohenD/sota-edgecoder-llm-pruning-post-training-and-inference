@@ -25,10 +25,10 @@ def test_no_approval_refuses_paid_jobs(tmp_path):
 
 def test_reserve_commit_and_caps(tmp_path):
     led = ledger(tmp_path)
-    led.reserve("a", "colab", "L4", 2.0)  # 2 h x 2.5 = 5 CU worst case
-    assert led.reserved() == pytest.approx(5.0)
+    led.reserve("a", "colab", "L4", 2.0)  # 2 h x 2.73 (measured) = 5.46 CU worst case
+    assert led.reserved() == pytest.approx(5.46)
     with pytest.raises(BudgetExceeded):
-        led.reserve("b", "colab", "L4", 2.4)  # 6 CU > remaining 5
+        led.reserve("b", "colab", "L4", 2.4)  # 6.55 CU > remaining 4.54
     with pytest.raises(BudgetExceeded):
         led.reserve("c", "colab", "A100", 0.1)  # accelerator not approved
     with pytest.raises(BudgetExceeded):
