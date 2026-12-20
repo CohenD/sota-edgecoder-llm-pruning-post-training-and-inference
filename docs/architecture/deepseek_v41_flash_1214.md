@@ -70,7 +70,7 @@ These are arithmetic on the facts above, not measurements.
   - BF16 storage, as in the reference implementation ≈ 3.2 KB/token
   - plus one 128-entry sliding-window ring per layer: 40 rings, 43 when DSpark is used. An entry is 528 B packed (512 FP8 values + 16 E8M0 scale bytes), 1,024 B in the reference.
 - **Engram traffic per token:** 48 row fetches of 264 B (2 layers × 24). The tables themselves are 188.8 GiB.
-- **Memory budget:** with Engram in RAM, the native checkpoint cannot fit in 256 GB under any expert residency. With Engram on SSD, at most ≈ 287 native-MXFP4 experts per layer (≈ 75%) fit a 224 GiB GPU-wired budget at 512K context.
+- **Memory budget:** with Engram in RAM, the native checkpoint cannot fit in 256 GB under any expert residency. With Engram on SSD, at most ≈ 287 native-MXFP4 experts per layer (≈ 75%) fit a 224 GiB GPU-wired budget at 512K context. **Superseded (2026-12-20):** this bound has no safety margin, prefill workspace or Engram row cache; with those included the comfortable bound is lower. Treat ≈ 287 as an upper limit, not a target.
 
 ## Reproduce
 

@@ -90,3 +90,17 @@ def test_known_gap_long_context_decode_is_optimistic(setup):
     deep = decode_step(m, hw, prec, context=1_007_442, spec=spec, locality=0.3).tok_s_per_seq
     assert deep / short > 0.9  # model: ~0.99
     assert 46.3 / 104.9 < 0.7 and 46.3 / 70.7 < 0.7  # measured
+
+
+def test_memory_plan_matches_public_resident_footprint(setup):
+    """Memory calibration point (third-party, public, not reproduced by us): the botdevhq 1214 MLX card reports
+    204.5 GiB wired at idle and 209.4 GiB peak on an M5 Ultra 256 GB with all 384 experts resident at ~2.88 bpw,
+    the dense spine at native 8-bit, DSpark kept, and Engram on SSD. Weights alone must fit the idle figure, and
+    the planned total (default runtime allowance) must land between idle and peak within 5%."""
+    from edgecoder.feasibility.perf import memory_plan
+
+    m, hw, prec = setup
+    r = memory_plan(m, hw, prec, engram_ram_gb=0, context=4096)
+    weights = r["total_gib"] - r["parts_gib"]["runtime_overhead"] - r["parts_gib"]["kv_cache"]
+    assert weights <= 204.5
+    assert 0.95 * 204.5 <= r["total_gib"] <= 1.05 * 209.4
