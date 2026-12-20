@@ -472,14 +472,35 @@ def extract_code(text: str, entry_point: str | None) -> str:
         return body
 
 
-def execute_evalplus(samples_path: Path, dataset: str, parallel: int) -> dict:
-    """Run EvalPlus on one samples file; returns per-task base/plus outcomes and pass@1."""
-    subprocess.run([sys.executable, "-m", "evalplus.evaluate", "--dataset", dataset, "--samples", str(samples_path),
+def pad_samples(samples_path: Path, all_ids: list[str]) -> tuple[Path, set[str]]:
+    """EvalPlus 0.3.1 asserts that every problem has a sample. For a partial run (--limit), write a copy padded
+    with empty solutions for the missing problems; returns (path to evaluate, ids actually generated)."""
+    rows = [json.loads(ln) for ln in samples_path.read_text().splitlines() if ln.strip()]
+    have = {r["task_id"] for r in rows}
+    missing = [t for t in all_ids if t not in have]
+    if not missing:
+        return samples_path, have
+    padded = samples_path.with_name(samples_path.stem + "_padded.jsonl")
+    padded.write_text("".join(json.dumps(r) + "\n" for r in rows + [{"task_id": t, "solution": ""} for t in missing]))
+    return padded, have
+
+
+def evalplus_ids(dataset: str) -> list[str]:
+    from evalplus.data import get_human_eval_plus, get_mbpp_plus
+
+    return list((get_human_eval_plus() if dataset == "humaneval" else get_mbpp_plus()).keys())
+
+
+def execute_evalplus(samples_path: Path, dataset: str, parallel: int, all_ids: list[str] | None = None) -> dict:
+    """Run EvalPlus on one samples file; returns per-task base/plus outcomes and pass@1 over the problems that
+    were actually generated (padding for partial runs is excluded from the score)."""
+    path, have = pad_samples(samples_path, all_ids if all_ids is not None else evalplus_ids(dataset))
+    subprocess.run([sys.executable, "-m", "evalplus.evaluate", "--dataset", dataset, "--samples", str(path),
                     "--parallel", str(parallel), "--i_just_wanna_run"], check=True, input="Y\n", text=True)
-    res = json.loads(samples_path.with_name(samples_path.stem + "_eval_results.json").read_text())
+    res = json.loads(path.with_name(path.stem + "_eval_results.json").read_text())
     per_task = {tid: {"base": r[0]["base_status"] == "pass",
                       "plus": r[0]["base_status"] == "pass" and r[0]["plus_status"] == "pass"}  # EvalPlus "+": both
-                for tid, r in res["eval"].items()}
+                for tid, r in res["eval"].items() if tid in have}
     n = len(per_task)
     return {"n": n, "pass@1_base": sum(v["base"] for v in per_task.values()) / n,
             "pass@1_plus": sum(v["plus"] for v in per_task.values()) / n, "per_task": per_task}
