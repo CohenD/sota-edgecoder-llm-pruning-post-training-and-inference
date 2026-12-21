@@ -246,12 +246,54 @@ def fp4_act_quant(x, block_size=32, inplace=False, scale_dtype=torch.float8_e8m0
     return x
 
 
+# Left-padded batches (batched decode across prompts of different length). ``pad`` = per-row number of leading pad
+# tokens; ``ctx`` = (compress_ratio, start_pos, seqlen, window) of the Attention call in progress, set by a forward
+# pre-hook. sparse_attn then drops every KV slot that holds a pad position (window ring or compressed group).
+PAD_STATE: dict = {"pad": None, "ctx": None}
+
+
+def _attn_ctx_hook(module, args):
+    PAD_STATE["ctx"] = (module.compress_ratio, int(args[1]), int(args[0].size(1)), module.window_size)
+
+
+def mask_pad_indices(topk_idxs: torch.Tensor, n_kv: int, pad: torch.Tensor, ctx) -> torch.Tensor:
+    """Set to -1 every index that refers to a pad position of its row. Window part: indices < offset (prefill:
+    absolute position; decode: ring slot of the window cache). Compressed part: group c covers positions
+    [c*ratio, (c+1)*ratio); it is a pad group when (c+1)*ratio <= pad (pads are a multiple of every ratio, so no
+    group mixes pad and real tokens)."""
+    ratio, sp, seqlen, win = ctx
+    n_comp = (sp + seqlen) // ratio if ratio else 0
+    off = n_kv - n_comp
+    idx = topk_idxs.long()
+    pb = pad.to(idx.device).view(-1, 1, 1)
+    pos = idx if sp == 0 else sp - torch.remainder(sp - idx, win)
+    bad = (idx >= 0) & (idx < off) & (pos < pb)
+    if ratio:
+        bad |= (idx >= off) & ((idx - off + 1) * ratio <= pb)
+    return torch.where(bad, torch.full_like(topk_idxs, -1), topk_idxs)
+
+
 def sparse_attn(q, kv, attn_sink, topk_idxs, softmax_scale, q_chunk=64):
     """kernel.py sparse_attn: gathered-index attention with a per-head sink in the denominator. fp32 QK^T
     and PV, P cast to bf16 before PV, index -1 contributes nothing, running max floored at -1e30."""
+    if PAD_STATE["pad"] is not None:
+        topk_idxs = mask_pad_indices(topk_idxs, kv.size(1), PAD_STATE["pad"], PAD_STATE["ctx"])
     b, m, h, _ = q.shape
     o = torch.empty_like(q)
     sink = attn_sink.float()
+    if b > 1 and b * m <= q_chunk:  # batched decode: one gather + two bmm's for all rows (same math per row)
+        idx = topk_idxs.to(device=kv.device, dtype=torch.long).reshape(b * m, -1)
+        valid = idx >= 0
+        rows = torch.arange(b, device=kv.device).repeat_interleave(m).unsqueeze(-1)
+        g = kv[rows, idx.clamp_min(0)].float() * valid.unsqueeze(-1)  # [b*m, K, d]
+        qq = q.reshape(b * m, h, -1).float()
+        s = torch.bmm(qq, g.transpose(1, 2)) * softmax_scale
+        s = s.masked_fill(~valid.unsqueeze(1), float("-inf"))
+        mx = s.amax(-1, keepdim=True).clamp_min(-1e30)
+        p = torch.exp(s - mx)
+        denom = p.sum(-1) + torch.exp(sink.view(1, h) - mx.squeeze(-1))
+        out = torch.bmm(p.to(BF16).float(), g) / denom.unsqueeze(-1)
+        return out.to(q.dtype).view_as(q)
     for bi in range(b):
         for m0 in range(0, m, q_chunk):
             m1 = min(m, m0 + q_chunk)
@@ -282,6 +324,30 @@ def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult=4, sinkhorn_iters=20, ep
         comb = comb / (comb.sum(-1, keepdim=True) + eps)
         comb = comb / (comb.sum(-2, keepdim=True) + eps)
     return pre, post, comb
+
+
+def enable_fused_hc(M) -> None:
+    """Swap the eager Sinkhorn shim for a torch.compile'd one in the loaded reference module (process-wide).
+
+    Eager, the 20-iteration Sinkhorn on a [B, S, 4, 4] matrix is ~160 tiny ops per call, two calls per layer:
+    about 40% of all ops of a decode step at batch 1, i.e. pure launch overhead on a GPU. Compiled it fuses to a
+    few kernels. Same math; reductions may differ in the last ulp (not bitwise)."""
+    if getattr(M, "_fused_hc", False):
+        return
+    comp = torch.compile(hc_split_sinkhorn, fullgraph=True, dynamic=False)
+    state = {"ok": True}
+
+    def hc(mixes, *a):
+        # decode steps only ([B, 1, .], few distinct B); prefill shapes vary and are not launch-bound: eager
+        if state["ok"] and mixes.dim() == 3 and mixes.shape[1] == 1:
+            try:
+                return comp(mixes, *a)
+            except Exception:  # e.g. recompile limit: fall back to eager for good
+                state["ok"] = False
+        return hc_split_sinkhorn(mixes, *a)
+
+    M.hc_split_sinkhorn = hc
+    M._fused_hc = True
 
 
 def _no_raw_gemm(*a, **k):
@@ -324,15 +390,51 @@ def e8m0_to_f32(s: torch.Tensor) -> torch.Tensor:
     return torch.where(e == 0, torch.full_like(f, 2.0**-127), f)
 
 
+def _e8m0_bf16(su: torch.Tensor) -> torch.Tensor:
+    """E8M0 bytes -> bf16 2**(e-127), exact and branch-free: the exponent field is e; e == 0 is the bf16
+    subnormal 2**-127 (bits 0x0040). No host sync (the old ``min() == 0`` test synchronised every call)."""
+    si = su.to(torch.int16)
+    return ((si << 7) | ((si == 0).to(torch.int16) << 6)).view(BF16)
+
+
+def _deq_fp4_core(wu: torch.Tensor, su: torch.Tensor, lut_bf16: torch.Tensor) -> torch.Tensor:
+    """uint8 [out, in/2] + uint8 [out, in/32] -> bf16 [out, in]. Every FP4 value times 2**k (k >= -127) is exact
+    in bf16 (subnormals included), so a single bf16 multiply is exact."""
+    out = wu.shape[0]
+    lo = lut_bf16[(wu & 15).long()]
+    hi = lut_bf16[(wu >> 4).long()]
+    v = torch.stack([lo, hi], -1).view(out, -1, 32)
+    return (v * _e8m0_bf16(su).unsqueeze(-1)).view(out, -1)
+
+
+_DEQ = {"fn": None}
+
+
+def enable_fused_deq() -> None:
+    """Compile the FP4 dequantisation into one gather-multiply kernel (process-wide): reads the packed bytes and
+    scales once and writes bf16 once, instead of ~4 full-size intermediate passes in eager mode. Exact."""
+    if _DEQ["fn"] is None:
+        _DEQ["fn"] = torch.compile(_deq_fp4_core, dynamic=True)
+
+
 def deq_fp4(w: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
     """Packed E2M1 [out, in/2] (low nibble first) + E8M0 [out, in/32] -> bf16 [out, in] (exact)."""
+    wu, su = w.view(torch.uint8), s.view(torch.uint8)
+    if _DEQ["fn"] is not None:
+        return _DEQ["fn"](wu, su, _lut1(w.device))
     out = w.shape[0]
-    v = F.embedding(w.view(torch.uint8).int(), _lut(w.device)).view(torch.int32).view(BF16).view(out, -1, 32)
-    su = s.view(torch.uint8)
-    if int(su.min()) == 0:  # 2**-127 is not a normal bf16; exact fp32 path
-        return (v.float() * e8m0_to_f32(su).unsqueeze(-1)).to(BF16).view(out, -1)
-    sc = (su.to(torch.int16) << 7).view(BF16)  # bf16 whose exponent field is e: 2**(e-127)
-    return (v * sc.unsqueeze(-1)).view(out, -1)
+    v = F.embedding(wu.int(), _lut(w.device)).view(torch.int32).view(BF16).view(out, -1, 32)
+    return (v * _e8m0_bf16(su).unsqueeze(-1)).view(out, -1)
+
+
+_LUT1: dict = {}
+
+
+def _lut1(device) -> torch.Tensor:
+    key = str(device)
+    if key not in _LUT1:
+        _LUT1[key] = _FP4.to(device)
+    return _LUT1[key]
 
 
 def deq_fp8(w: torch.Tensor, s: torch.Tensor, block: int = 32) -> torch.Tensor:
@@ -461,6 +563,15 @@ class ExpertStore:
         return 0
 
 
+def _experts_stacked(store: ExpertStore, L: int, ids: list[int]) -> list[torch.Tensor]:
+    """The six packed parts of several experts stacked [g, ...] (index_select for a resident store)."""
+    if type(store) is ResidentExpertStore:
+        it = torch.tensor(ids, device=store.device)
+        return [t.index_select(0, it) for t in store.layers[L]]
+    per = [store.expert(L, i) for i in ids]
+    return [torch.stack([p[k] for p in per]) for k in range(6)]
+
+
 class ResidentExpertStore(ExpertStore):
     """All kept experts of every layer resident on one device, packed (no padding: per-layer counts)."""
 
@@ -585,8 +696,10 @@ class PackedMoE(nn.Module):
 
     def __init__(self, M, args, layer_id: int, gate_weight: torch.Tensor, gate_bias: torch.Tensor,
                  shared_experts: nn.Module, store: ExpertStore, allowed: torch.Tensor | None = None,
-                 tiebreak: str = "stable", gate_gemm: str = "blas", expert_ids: list[int] | None = None):
+                 tiebreak: str = "stable", gate_gemm: str = "blas", expert_ids: list[int] | None = None,
+                 group: int = 0):
         super().__init__()
+        self.group = group  # 0: per-expert reference loop (exact order of ops); g > 0: g experts per dequant/bmm
         self.layer_id, self.dim = layer_id, args.dim
         self.n_experts, self.topk = gate_weight.shape[0], args.n_activated_experts
         self.route_scale, self.norm_topk_prob, self.gate_temp = args.route_scale, args.norm_topk_prob, args.gate_temp
@@ -602,6 +715,9 @@ class PackedMoE(nn.Module):
                                 swiglu_limit=args.swiglu_limit)
         self.record: list | None = None
         self.timing = {"dequant_s": 0.0, "experts": 0}
+
+    def _grouped(self, *a):
+        return _grouped_impl(self, *a)
 
     def _set_expert(self, packed):
         w1, s1, w2, s2, w3, s3 = packed
@@ -622,6 +738,10 @@ class PackedMoE(nn.Module):
             self.record.append((ids.cpu(), weights.float().cpu()))
         y = torch.zeros_like(x, dtype=torch.float32)
         counts = torch.bincount(indices.flatten(), minlength=self.n_experts).tolist()
+        if self.group:
+            self._grouped(x, weights, indices, [i for i, c in enumerate(counts) if c], counts, y)
+            y += self.shared_experts(x)
+            return y.type_as(x).view(shape)
         for i in [i for i, c in enumerate(counts) if c]:
             ex = self._set_expert(self.store.expert(self.layer_id, i))
             idx, top = torch.where(indices == i)
@@ -629,6 +749,73 @@ class PackedMoE(nn.Module):
             self.timing["experts"] += 1
         y += self.shared_experts(x)
         return y.type_as(x).view(shape)
+
+
+def _act_q(x: torch.Tensor) -> torch.Tensor:
+    """The activation side of qlinear: FP8 per-32 quantise-dequantise, bf16 out."""
+    xq, s = act_quant(x.to(BF16), 32, "ue8m0", torch.float8_e8m0fnu, inplace=False)
+    return (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(BF16)
+
+
+def _deq_stack(w: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    g, o = w.shape[:2]
+    return deq_fp4(w.reshape(g * o, -1), s.reshape(g * o, -1)).view(g, o, -1)
+
+
+def _grouped_impl(self, x, weights, indices, uniq, counts, y):
+    """Vectorised MoE dispatch, ``self.group`` experts per dequantisation/bmm.
+
+    (token, slot) pairs are sorted by expert id; one index_put builds per-expert row blocks padded to the largest
+    count; each group of experts is dequantised as one stacked tensor and run as three bmm's; contributions are
+    gathered back to [token, slot] and added per token in ascending expert id (the reference MoE.forward order,
+    inference/model.py:L897-L902). Same math as the per-expert loop (FP8 activation quantisation per row, bf16
+    GEMMs, fp32 accumulation); GEMM shapes differ, so not bit-identical to it. The number of kernel launches no
+    longer grows with the number of distinct experts, only with the number of groups."""
+    T, k = indices.shape
+    dev = x.device
+    lim = self._ex.swiglu_limit
+    flat_e = indices.reshape(-1)
+    key = flat_e * T + torch.arange(T, device=dev).repeat_interleave(k)
+    order = torch.argsort(key)  # unique keys: a token never routes twice to one expert
+    e_s = flat_e[order]
+    t_s = order // k
+    uniq_t = torch.tensor(uniq, device=dev)
+    cnt = torch.tensor([counts[i] for i in uniq], device=dev)
+    starts = torch.cumsum(cnt, 0) - cnt
+    u_of_e = torch.zeros(self.n_experts, dtype=torch.long, device=dev)
+    u_of_e[uniq_t] = torch.arange(len(uniq), device=dev)
+    u_s = u_of_e[e_s]
+    pos_s = torch.arange(T * k, device=dev) - starts[u_s]
+    mc = max(counts[i] for i in uniq)
+    X = x.new_zeros(len(uniq), mc, self.dim)
+    X[u_s, pos_s] = x[t_s]
+    Wt = torch.zeros(len(uniq), mc, 1, dtype=torch.float32, device=dev)
+    Wt[u_s, pos_s, 0] = weights.reshape(-1)[order].float()
+    Xq = _act_q(X)
+    out = torch.empty(len(uniq), mc, self.dim, dtype=x.dtype, device=dev)
+    for g0 in range(0, len(uniq), self.group):
+        g1 = min(len(uniq), g0 + self.group)
+        w1p, s1p, w2p, s2p, w3p, s3p = _experts_stacked(self.store, self.layer_id, uniq[g0:g1])
+        w1, w3 = _deq_stack(w1p, s1p), _deq_stack(w3p, s3p)
+        xg = Xq[g0:g1]
+        gate = torch.bmm(xg, w1.transpose(1, 2)).float()
+        up = torch.bmm(xg, w3.transpose(1, 2)).float()
+        del w1, w3
+        if lim > 0:
+            up = up.clamp(-lim, lim)
+            gate = gate.clamp(max=lim)
+        h = (Wt[g0:g1] * (F.silu(gate) * up)).to(x.dtype)
+        w2 = _deq_stack(w2p, s2p)
+        out[g0:g1] = torch.bmm(_act_q(h), w2.transpose(1, 2))
+        del w2
+    contrib = torch.empty(T * k, self.dim, dtype=x.dtype, device=dev)
+    contrib[order] = out[u_s, pos_s]
+    contrib = contrib.view(T, k, self.dim)
+    slot_order = torch.argsort(indices, dim=1)  # ascending expert id within each token
+    contrib = contrib.gather(1, slot_order.unsqueeze(-1).expand(-1, -1, self.dim))
+    for j in range(k):
+        y += contrib[:, j]
+    self.timing["experts"] += len(uniq)
 
 
 # ============================================================================ Engram rows on demand
@@ -642,7 +829,7 @@ class EngramRowCache:
     ``engram``) and the time the forward pass actually waited (``stall_s``)."""
 
     def __init__(self, reader: RangeReader, src: P.Source, layer_ids: Iterable[int], capacity_rows: int = 1 << 20,
-                 workers: int = 128):
+                 workers: int = 128, scales_local: bool = False, chunk: int = 16 << 20):
         self.reader, self.capacity = reader, capacity_rows
         self.meta = {}
         for L in layer_ids:
@@ -656,10 +843,30 @@ class EngramRowCache:
             self.meta[L] = m
         self.lru: collections.OrderedDict = collections.OrderedDict()
         self.pool = cf.ThreadPoolExecutor(4)  # per-layer coordinators
+        self.warm_pool = cf.ThreadPoolExecutor(2)
+        self._warming: list[cf.Future] = []
         self.fetch_pool = cf.ThreadPoolExecutor(workers)  # individual range requests
         self.pending: dict[int, cf.Future] = {}
         self.stats = {"lookups": 0, "unique": 0, "hits": 0, "misses": 0, "stall_s": 0.0, "fetch_wall_s": 0.0}
         self._lock = threading.Lock()
+        # optional: the whole E8M0 scale table of each layer in host RAM (rows x 8 B; 3.07 GB per layer at 1214
+        # size), so a miss costs one range request (the row) instead of two
+        self.scales: dict[int, torch.Tensor] = {}
+        if scales_local:
+            for L in self.meta:
+                shard, off, w = self.meta[L]["scale"]
+                name = f"layers.{L}.engram.embed.scale"
+                rows = int(src.header(shard)[1][name]["shape"][0])
+                buf = torch.empty(rows * w, dtype=torch.uint8)
+                n = rows * w
+
+                def one(a, shard=shard, off=off, buf=buf, n=n):
+                    b = min(n, a + chunk)
+                    buf[a:b] = torch.frombuffer(bytearray(self.reader.get(shard, off + a, off + b, "engram_scales")),
+                                                dtype=torch.uint8)
+
+                list(self.fetch_pool.map(one, range(0, n, chunk)))
+                self.scales[L] = buf.view(rows, w)
 
     def _get(self, L: int, part: str, r: int) -> bytes:
         shard, off, w = self.meta[L][part]
@@ -669,18 +876,44 @@ class EngramRowCache:
         """Row and scale of every missing row as independent parallel requests (one round trip when the pool is
         wide enough)."""
         t0 = time.time()
-        jobs = [(part, r) for r in rows for part in ("weight", "scale")]
+        parts = ("weight",) if L in self.scales else ("weight", "scale")
+        jobs = [(part, r) for r in rows for part in parts]
         got = dict(zip(jobs, self.fetch_pool.map(lambda j: self._get(L, j[0], j[1]), jobs), strict=True))
         with self._lock:
             for r in rows:
-                self.lru[(L, r)] = (got[("weight", r)], got[("scale", r)])
+                self.lru[(L, r)] = (got[("weight", r)], got.get(("scale", r)))
         with self._lock:
             while len(self.lru) > self.capacity:
                 self.lru.popitem(last=False)
             self.stats["fetch_wall_s"] += time.time() - t0
 
+    def warm(self, L: int, ids: np.ndarray):
+        """Fetch rows known in advance (e.g. every prompt's prefill rows, while weights load) in the background.
+        Counted separately (``warm_rows``, ``warm_wall_s``), not as lookups; the first prefetch waits for them."""
+        uniq = np.unique(ids.reshape(-1)).tolist()
+        with self._lock:
+            miss = [r for r in uniq if (L, r) not in self.lru]
+        self.stats["warm_rows"] = self.stats.get("warm_rows", 0) + len(miss)
+        t0 = time.time()
+
+        def job():
+            self._fetch(L, miss)
+            with self._lock:
+                self.stats["warm_wall_s"] = max(self.stats.get("warm_wall_s", 0.0), time.time() - t0)
+        if miss:
+            self._warming.append(self.warm_pool.submit(job))
+
+    def wait_warm(self):
+        if self._warming:
+            t0 = time.time()
+            for f in self._warming:
+                f.result()
+            self._warming.clear()
+            self.stats["warm_wait_s"] = self.stats.get("warm_wait_s", 0.0) + time.time() - t0
+
     def prefetch(self, L: int, ids: np.ndarray):
         """Start fetching the rows of ``ids`` not cached (background); counts hits and misses."""
+        self.wait_warm()
         uniq = np.unique(ids.reshape(-1)).tolist()
         with self._lock:
             miss = [r for r in uniq if (L, r) not in self.lru]
@@ -711,6 +944,8 @@ class EngramRowCache:
             for r in set(flat):
                 self.lru.move_to_end((L, r))
         w = torch.frombuffer(bytearray(b"".join(x[0] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
+        if L in self.scales:
+            return w, self.scales[L][torch.tensor(flat, dtype=torch.long)]
         s = torch.frombuffer(bytearray(b"".join(x[1] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
         return w, s
 
@@ -761,7 +996,9 @@ class V41Runtime:
                  embed_mode: str = "resident", gate_gemm: str = "blas", tiebreak: str = "stable",
                  engram_cache: EngramRowCache | None = None, byte_cache: ByteLRU | None = None,
                  share_spine_with: V41Runtime | None = None, load_workers: int = 32, log=print,
-                 host_cache_bytes: int = 8 << 30):
+                 host_cache_bytes: int = 8 << 30, expert_group: int = 0, engram_scales_local: bool = False,
+                 fuse_hc: bool = False, fuse_deq: bool = False, engram_workers: int = 128,
+                 warm_prompts: list[list[int]] | None = None):
         self.M, self.E = load_reference(ref_dir) if "model" not in sys.modules or not hasattr(
             sys.modules.get("model"), "Block") else (sys.modules["model"], sys.modules["engram"])
         self.device = torch.device(device)
@@ -775,6 +1012,10 @@ class V41Runtime:
         else:
             with open(os.path.join(ref_dir, "inference", "config.json")) as fh:
                 cfg = json.load(fh)
+        if fuse_hc:
+            enable_fused_hc(self.M)
+        if fuse_deq:
+            enable_fused_deq()
         torch.set_default_dtype(BF16)
         self.args = make_args(self.M, cfg, max_seq_len, max_batch)
         a = self.args
@@ -783,7 +1024,10 @@ class V41Runtime:
         with torch.device("cpu"):
             self.hasher = self.E.NgramHashState(a, self.layout, tokenizer)
         eng_layers = [L for L in self.layers if L in a.engram_layer_ids]
-        self.engram = engram_cache or (EngramRowCache(reader, src, eng_layers) if eng_layers else None)
+        self.engram = engram_cache or (EngramRowCache(reader, src, eng_layers, scales_local=engram_scales_local,
+                                                       workers=engram_workers)
+                                       if eng_layers else None)
+        self.expert_group = expert_group
         self.byte_cache = byte_cache
         self.expert_mode = expert_mode
         if expert_mode == "resident":
@@ -799,8 +1043,14 @@ class V41Runtime:
         self._freqs: dict = {}
         self._share = share_spine_with
         self._load_global(embed_mode)
+        # prompts known in advance: their prefill Engram rows are fetched in the background while weights load
+        warm = [self.hasher(torch.tensor([p]), 0, None) for p in (warm_prompts or [])] if self.engram else []
         for L in self.layers:
             self._load_layer(L)
+            blk_eng = getattr(self.blocks[L], "engram", None)
+            if warm and blk_eng is not None:
+                hi = blk_eng.layer_hash_index
+                self.engram.warm(L, np.concatenate([h[:, :, hi, :].reshape(-1).numpy() for h in warm]))
 
     # ---------------------------------------------------------------- name resolution and fetching
     def _ckpt_meta(self, name: str):
@@ -957,11 +1207,13 @@ class V41Runtime:
             at.indexer.k_cache = torch.zeros(a.max_batch_size, a.max_seq_len // ratio, a.index_head_dim, device=dev)
         if blk.engram is not None:
             blk.engram.embed = EngramRowsEmbedding(self.engram, L, dev)
+        at.register_forward_pre_hook(_attn_ctx_hook)
         n_exp = blk.ffn.gate.weight.shape[0]
         allowed = None if self.mask is None else self.mask[L].to(dev)
         kept_ids = list(self.keep.keep[f"layers.{L}"]) if self.keep is not None else None
         moe = PackedMoE(M, a, L, blk.ffn.gate.weight, blk.ffn.gate.bias, blk.ffn.shared_experts, self.store,
-                        allowed=allowed, tiebreak=self.tiebreak, gate_gemm=self.gate_gemm, expert_ids=kept_ids)
+                        allowed=allowed, tiebreak=self.tiebreak, gate_gemm=self.gate_gemm, expert_ids=kept_ids,
+                        group=self.expert_group)
         blk.ffn = moe
         left = [n for n, t in list(blk.named_parameters()) + list(blk.named_buffers()) if t.is_meta and "_ex." not in n]
         assert not left, left
@@ -1133,6 +1385,92 @@ class V41Runtime:
             pos += 1
         return {"prompt_len": len(prompt), "tokens": out, "prefill": prefill, "steps": steps,
                 "wall_s": time.time() - t_start}
+
+
+def _stats_snap(rt: V41Runtime):
+    n = rt.reader.snapshot().get("engram", {"bytes": 0, "requests": 0, "seconds": 0.0})
+    e = dict(rt.engram.stats) if rt.engram is not None else {}
+    x = dict(getattr(rt.store, "stats", {}))
+    return n, e, x
+
+
+def _stats_delta(s0, s1) -> dict:
+    """Network (Engram category: bytes, requests, request-seconds), Engram cache and expert-store deltas."""
+    n0, e0, x0 = s0
+    n1, e1, x1 = s1
+    d = {f"net_{k}": n1.get(k, 0) - n0.get(k, 0) for k in ("bytes", "requests", "seconds")}
+    d.update({f"engram_{k}": e1.get(k, 0) - e0.get(k, 0) for k in e1})
+    d.update({f"expert_{k}": x1.get(k, 0) - x0.get(k, 0) for k in x1})
+    return d
+
+
+def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int, stop_ids: Iterable[int] = (1,),
+                   pad_id: int = 2, topk_record: int = 5, time_limit_s: float | None = None,
+                   stop_fn=None) -> dict:
+    """Greedy decode of several prompts at once (left-padded batch, one decode step for all rows).
+
+    Exactness conditions (see :func:`mask_pad_indices`): every pad length is a multiple of 2 (the largest
+    compress ratio below 1 token), so rows are grouped by prompt-length parity; and padded length + new tokens
+    stays <= index_topk, so the indexer keeps every visible compressed position and pads never displace a real
+    one. ``pad_id`` must be the Engram pad token (2), so n-grams reaching into the padding hash exactly like
+    n-grams reaching before the sequence start. Rows that stop keep decoding (ignored) until all stop.
+    ``stop_fn(prompt_index, tokens) -> bool``: optional extra stop rule per row (e.g. a closed code block).
+    Per step: wall time, active rows, and network / Engram-cache / expert-store deltas."""
+    stop = set(stop_ids)
+    a = rt.args
+    groups: dict[int, list[int]] = {}
+    for i, p in enumerate(prompts):
+        groups.setdefault(len(p) % 2, []).append(i)
+    out: dict = {"rows": [None] * len(prompts), "groups": []}
+    t_all = time.time()
+    for _par, rows in sorted(groups.items()):
+        for c0 in range(0, len(rows), a.max_batch_size):
+            chunk = rows[c0:c0 + a.max_batch_size]
+            L = max(len(prompts[i]) for i in chunk)
+            new = min(max_new_tokens, a.index_topk - L, a.max_seq_len - L - 1)
+            pad = torch.tensor([L - len(prompts[i]) for i in chunk])
+            assert bool((pad % 2 == 0).all())
+            ids = torch.tensor([[pad_id] * int(pad[j]) + prompts[i] for j, i in enumerate(chunk)])
+            PAD_STATE["pad"] = pad if int(pad.max()) > 0 else None
+            try:
+                rt._sync()
+                t0 = time.time()
+                sg0 = _stats_snap(rt)
+                logits = rt.forward(ids, 0)
+                rt._sync()
+                gi = {"rows": chunk, "prompt_len": L, "pad": pad.tolist(), "prefill_s": time.time() - t0,
+                      "prefill_tokens": int(sum(len(prompts[i]) for i in chunk)),
+                      "prefill": _stats_delta(sg0, _stats_snap(rt)), "steps": []}
+                toks: list[list[int]] = [[] for _ in chunk]
+                recs: list[list] = [[] for _ in chunk]
+                done = [False] * len(chunk)
+                pos = L
+                for _ in range(new):
+                    top = logits.topk(topk_record, dim=-1)
+                    nxt = top.indices[:, 0].tolist()
+                    for j in range(len(chunk)):
+                        if not done[j]:
+                            toks[j].append(nxt[j])
+                            recs[j].append({"top_ids": top.indices[j].tolist(), "top_logits": top.values[j].tolist()})
+                            done[j] = nxt[j] in stop or bool(stop_fn and stop_fn(chunk[j], toks[j]))
+                    if all(done) or pos >= a.max_seq_len - 1 or (time_limit_s and time.time() - t_all > time_limit_s):
+                        break
+                    ss0 = _stats_snap(rt)
+                    s0 = time.time()
+                    logits = rt.forward(torch.tensor(nxt)[:, None], pos)
+                    rt._sync()
+                    gi["steps"].append({"s": time.time() - s0, "active": len(chunk) - sum(done),
+                                        **_stats_delta(ss0, _stats_snap(rt))})
+                    pos += 1
+                gi["total"] = _stats_delta(sg0, _stats_snap(rt))
+                gi["wall_s"] = time.time() - t0
+                for j, i in enumerate(chunk):
+                    out["rows"][i] = {"tokens": toks[j], "steps": recs[j], "prompt_len": len(prompts[i]), "pad": int(pad[j])}
+                out["groups"].append(gi)
+            finally:
+                PAD_STATE["pad"] = None
+    out["wall_s"] = time.time() - t_all
+    return out
 
 
 # ============================================================================ memory arithmetic

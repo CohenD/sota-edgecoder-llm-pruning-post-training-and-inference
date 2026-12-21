@@ -40,6 +40,16 @@ def test_deq_fp4_matches_naive():
     s0[0, 0] = 0  # exact fp32 path for the subnormal scale
     ref0 = (vals * _naive_e8m0(s0).repeat_interleave(32, 1)).to(BF16)
     assert torch.equal(R.deq_fp4(w, s0), ref0)
+    s1 = s0.clone()
+    s1[1] = torch.tensor([1, 254])  # 2**-126 (products are bf16 subnormals) and 2**127
+    ref1 = (vals * _naive_e8m0(s1).repeat_interleave(32, 1)).to(BF16)
+    assert torch.equal(R.deq_fp4(w, s1), ref1)
+    R.enable_fused_deq()
+    try:
+        for sx, rx in ((s, ref), (s0, ref0), (s1, ref1)):
+            assert torch.equal(R.deq_fp4(w, sx), rx)
+    finally:
+        R._DEQ["fn"] = None
 
 
 @pytest.mark.parametrize("shape", [(64, 96), (70, 100), (4096, 64)])
@@ -91,6 +101,19 @@ def test_sparse_attn_matches_dense_with_sink():
         den = p.sum(-1) + torch.exp(sink - mx.squeeze(-1))
         ref = (p.to(BF16).float() @ g) / den[:, None]
         assert torch.allclose(out[0, t].float(), ref, atol=1e-2, rtol=1e-2)
+
+
+def test_sparse_attn_batched_path_matches_row_loop():
+    torch.manual_seed(1)
+    b, m, h, d, n, k = 5, 1, 3, 16, 40, 12
+    q = torch.randn(b, m, h, d, dtype=BF16)
+    kv = torch.randn(b, n, d, dtype=BF16)
+    sink = torch.randn(h)
+    idx = torch.randint(-1, n, (b, m, k), dtype=torch.int32)
+    out = R.sparse_attn(q, kv, sink, idx, 0.2)  # batched path (b*m <= q_chunk)
+    for bi in range(b):
+        ref = R.sparse_attn(q[bi:bi + 1], kv[bi:bi + 1], sink, idx[bi:bi + 1], 0.2)  # row loop
+        assert (out[bi:bi + 1].float() - ref.float()).abs().max() <= 1e-2
 
 
 def test_route_lowest_id_tiebreak_and_pruned_equals_masked():

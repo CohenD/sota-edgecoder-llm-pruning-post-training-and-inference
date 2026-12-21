@@ -1,0 +1,226 @@
+"""End-to-end runtime tests on a tiny synthetic DeepSeek-V4.1-layout checkpoint (no network).
+
+Needs the pinned reference code and tokenizer locally: set ``V41_REF_DIR`` to a directory holding
+``inference/model.py``, ``inference/engram.py``, ``tokenizer.json`` and ``tokenizer_config.json`` (the files
+:func:`edgecoder.flagship.runtime_v41.fetch_reference` downloads). Skipped otherwise."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+import torch
+
+from edgecoder.flagship import prune_checkpoint as P
+from edgecoder.flagship import runtime_v41 as R
+from edgecoder.flagship.synthetic_v41 import TinyV41Config, build_tiny_v41, hf_config
+
+REF = os.environ.get("V41_REF_DIR")
+pytestmark = pytest.mark.skipif(not REF or not Path(REF, "inference/model.py").exists(),
+                                reason="V41_REF_DIR with the pinned reference code not set")
+
+
+def inference_config(c: TinyV41Config) -> dict:
+    tc = hf_config(c)["text_config"]
+    return {
+        "vocab_size": c.vocab_size, "dim": c.hidden, "moe_inter_dim": c.moe_inter, "n_layers": c.n_layers,
+        "n_mtp_layers": c.n_mtp, "dspark_block_size": 5, "dspark_noise_token_id": 128799,
+        "dspark_target_layer_ids": c.dspark_targets, "dspark_markov_rank": c.markov_rank,
+        "dspark_n_routed_experts": c.dspark_experts, "dspark_n_activated_experts": c.dspark_top_k,
+        "n_heads": c.n_heads, "n_routed_experts": c.n_experts, "n_shared_experts": 1, "n_activated_experts": c.top_k,
+        "score_func": "sqrtsoftplus", "route_scale": 1.5, "swiglu_limit": 10.0, "q_lora_rank": c.q_lora,
+        "head_dim": c.head_dim, "rope_head_dim": c.rope_dim, "norm_eps": 1e-20, "o_groups": c.o_groups,
+        "o_lora_rank": c.o_lora, "window_size": c.sliding_window, "kv_source_layers": c.kv_source,
+        "index_source_layers": c.index_source, "original_seq_len": 65536, "rope_theta": 10000, "rope_factor": 16,
+        "beta_fast": 32, "beta_slow": 1, "index_n_heads": c.idx_heads, "index_head_dim": c.idx_dim,
+        "index_topk": c.idx_topk, "candidate_source_layer": c.candidate_source,
+        "candidate_topk_blocks": c.candidate_topk_blocks, "candidate_block_size": c.candidate_block_size,
+        "hc_mult": c.hc_mult, "hc_sinkhorn_iters": 20, "hc_eps": 1e-6, "engram_layer_ids": c.engram_layers,
+        "engram_vocab_size": c.engram_vocab_base, "engram_num_embeddings": tc["engram_num_embeddings"],
+        "engram_max_ngram_size": c.engram_max_ngram, "engram_pad_id": 2,
+        "engram_compressed_vocab_size": c.engram_compressed_vocab_size, "dtype": "fp8", "expert_dtype": "fp4",
+        "compress_rope_theta": 160000, "compress_ratios": tc["compress_ratios"], "vision_n_layers": 0,
+        "engram_n_heads": c.engram_heads, "engram_head_dim": c.engram_head_dim,
+    }
+
+
+class LocalReader:
+    """RangeReader stand-in over a LocalSource (same ``get``/``snapshot`` interface)."""
+
+    def __init__(self, src):
+        self.src, self.stats = src, {}
+
+    def get(self, f, s, e, cat="weights"):
+        st = self.stats.setdefault(cat, {"bytes": 0, "requests": 0, "seconds": 0.0})
+        st["bytes"] += e - s
+        st["requests"] += 1
+        return self.src.read(f, s, e)
+
+    def snapshot(self):
+        return {k: dict(v) for k, v in self.stats.items()}
+
+
+@pytest.fixture(autouse=True)
+def _restore_default_dtype():
+    """V41Runtime sets the process-wide default dtype to bf16 (as the reference generate.py does); restore it
+    so later test modules see float32."""
+    prev = torch.get_default_dtype()
+    yield
+    torch.set_default_dtype(prev)
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    c = TinyV41Config(idx_topk=512, candidate_topk_blocks=64, n_experts=16, seed=3)
+    d = build_tiny_v41(tmp_path_factory.mktemp("tiny") / "ckpt", REF, c)
+    (d / "inference").mkdir(exist_ok=True)
+    for f in ("model.py", "engram.py"):
+        shutil.copyfile(Path(REF, "inference", f), d / "inference" / f)
+    (d / "inference" / "config.json").write_text(json.dumps(inference_config(c)))
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(str(d))
+    src = P.LocalSource(d)
+    return c, d, tok, src
+
+
+def _rt(tiny, **kw):
+    _c, d, tok, src = tiny
+    torch.manual_seed(0)
+    return R.V41Runtime(str(d), tok, src, LocalReader(src), max_seq_len=256, gate_gemm="rowdot", log=lambda *a: None,
+                        **kw)
+
+
+def _keep(c):
+    return P.KeepSpec.from_lists({str(L): [0, 2, 3, 5, 7, 8, 11, 14] for L in range(c.n_layers)})
+
+
+def test_pruned_equals_masked_prefill_and_decode(tiny):
+    c = tiny[0]
+    ks = _keep(c)
+    rp = _rt(tiny, keep=ks)
+    mask = {L: torch.zeros(c.n_experts, dtype=torch.bool).index_fill_(0, torch.tensor(ks.keep[f"layers.{L}"]), True)
+            for L in range(c.n_layers)}
+    rm = _rt(tiny, keep=None, mask=mask, expert_mode="lazy")
+    ids = [0, *list(range(1000, 1040))]
+    fp = rp.forward(torch.tensor([ids]), 0, full_logits=True)
+    fm = rm.forward(torch.tensor([ids]), 0, full_logits=True)
+    assert torch.equal(fp, fm)
+    pos, tp, tm = len(ids), int(fp[0, -1].argmax()), int(fm[0, -1].argmax())
+    for _ in range(20):  # crosses the 16-token window and several compression groups
+        lp, lm = rp.forward(torch.tensor([[tp]]), pos), rm.forward(torch.tensor([[tm]]), pos)
+        assert torch.equal(lp, lm)
+        tp, tm, pos = int(lp.argmax()), int(lm.argmax()), pos + 1
+
+
+def test_batched_padding_is_exact(tiny):
+    """Pad masking is leak-free and batching adds nothing:
+    (a) a left-padded row in a batch == the same padded row alone (B=1), up to fp32 GEMM ulps, prefill and decode;
+    (b) pad content outside the Engram look-back does not change any real position, bitwise (prefill + decode);
+    (c) an unpadded row in a padded batch == that prompt alone (fp32 GEMM ulps).
+    (A padded row differs from the unpadded prompt by a position shift: FP8/FP4 quantisation after RoPE depends on
+    the absolute angle, as in the reference; not tested for equality.)"""
+    c = tiny[0]
+    rb = _rt(tiny, keep=_keep(c), max_batch=3)
+    prompts = [[0, *list(range(500, 530))], [0, *list(range(2000, 2010))], [0, *list(range(7000, 7022))]]
+    L = max(map(len, prompts))
+    pad = torch.tensor([L - len(p) for p in prompts])
+    look = c.engram_max_ngram - 1
+
+    def run(rows, pads, fills, steps=4):
+        ids = torch.tensor([[f] * (int(pd) - look) + [2] * look + p if pd else p
+                            for p, pd, f in zip(rows, pads, fills, strict=True)])
+        R.PAD_STATE["pad"] = pads if int(pads.max()) > 0 else None
+        try:
+            out = [rb.forward(ids, 0)]
+            nxt = torch.tensor([[7] for _ in rows])
+            for k in range(steps):
+                out.append(rb.forward(nxt, ids.shape[1] + k))
+        finally:
+            R.PAD_STATE["pad"] = None
+        return out
+
+    batch = run(prompts, pad, [2, 2, 2])
+    for j in range(3):
+        alone_padded = run([prompts[j]], pad[j:j + 1], [2])
+        # (a) equal up to fp32 ulps of GEMMs whose row count M differs (measured ~1e-6)
+        assert all(float((x[j] - y[0]).abs().max()) < 1e-5 for x, y in zip(batch, alone_padded, strict=True))
+    other = run(prompts, pad, [2, 9999, 123456])
+    assert all(torch.equal(x, y) for x, y in zip(batch, other, strict=True))  # (b)
+    alone0 = run([prompts[0]], torch.tensor([0]), [2])
+    assert all(float((x[0] - y[0]).abs().max()) < 1e-5 for x, y in zip(batch, alone0, strict=True))  # (c)
+    R.PAD_STATE["pad"] = None
+    unmasked = rb.forward(torch.tensor([[2] * int(pad[1]) + prompts[1]]), 0)[0]
+    assert not torch.equal(unmasked, batch[0][1])  # the mask matters
+
+
+def test_generate_batch_runs_and_matches_single(tiny):
+    c = tiny[0]
+    rb = _rt(tiny, keep=_keep(c), max_batch=2)
+    prompts = [[0, *list(range(300, 320))], [0, *list(range(4000, 4012))], [0, *list(range(9000, 9017))]]
+    out = R.generate_batch(rb, prompts, 5, stop_ids=())
+    assert len(out["groups"]) == 2  # two parity groups
+    for p, row in zip(prompts, out["rows"], strict=True):
+        single = rb.generate(p, 5, stop_ids=())
+        assert len(row["tokens"]) == 5 and row["tokens"][0] == single["tokens"][0]
+
+
+def test_grouped_experts_close_to_reference_loop(tiny):
+    c = tiny[0]
+    r0 = _rt(tiny, keep=_keep(c))
+    r1 = _rt(tiny, keep=_keep(c), expert_group=4)
+    ids = torch.tensor([[0, *list(range(3000, 3030))]])
+    a, b = r0.forward(ids, 0, full_logits=True), r1.forward(ids, 0, full_logits=True)
+    assert float((a - b).abs().max()) < 0.05 * float(a.abs().max())
+    assert torch.equal(a.argmax(-1), b.argmax(-1)) or float((a.argmax(-1) == b.argmax(-1)).float().mean()) > 0.9
+
+
+def test_engram_local_scales_equal_remote(tiny):
+    c = tiny[0]
+    r0 = _rt(tiny, keep=_keep(c))
+    r1 = _rt(tiny, keep=_keep(c), engram_scales_local=True)
+    ids = torch.tensor([[0, *list(range(100, 140))]])
+    assert torch.equal(r0.forward(ids, 0, full_logits=True), r1.forward(ids, 0, full_logits=True))
+    assert r1.reader.stats["engram"]["requests"] < r0.reader.stats["engram"]["requests"]
+
+
+def test_fused_hc_close_to_eager(tiny):
+    ids = torch.tensor([[0, *list(range(1000, 1040))]])
+    rt = _rt(tiny)
+    M = rt.M
+    eager = M.hc_split_sinkhorn
+    try:
+        rt2 = _rt(tiny, fuse_hc=True)
+        assert M.hc_split_sinkhorn is not eager
+        assert torch.equal(rt.forward(ids, 0), rt2.forward(ids, 0))  # prefill stays eager
+        for k, t in enumerate((5, 9, 11)):  # decode steps use the compiled Sinkhorn
+            ref = rt.forward(torch.tensor([[t]]), ids.shape[1] + k).float()
+            out = rt2.forward(torch.tensor([[t]]), ids.shape[1] + k).float()
+            assert (out - ref).abs().max() < 0.05 * ref.abs().max()
+    finally:
+        M.hc_split_sinkhorn, M._fused_hc = eager, False
+
+
+def test_warm_prompts_prefetch_prefill_rows(tiny):
+    c = tiny[0]
+    prompts = [[0, *list(range(200, 230))], [0, *list(range(400, 421))]]
+    r0 = _rt(tiny, keep=_keep(c))
+    r1 = _rt(tiny, keep=_keep(c), warm_prompts=prompts)
+    assert r1.engram.stats["warm_rows"] > 0
+    for p in prompts:
+        ids = torch.tensor([p])
+        assert torch.equal(r0.forward(ids, 0, full_logits=True), r1.forward(ids, 0, full_logits=True))
+    assert r1.engram.stats["misses"] == 0 and r1.engram.stats["hits"] > 0
+
+
+def test_generate_batch_stop_fn_and_step_stats(tiny):
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c), max_batch=2)
+    prompts = [[0, *list(range(500, 520))], [0, *list(range(600, 618))]]
+    g = R.generate_batch(rt, prompts, 6, stop_fn=lambda i, toks: i == 0 and len(toks) >= 2)
+    assert len(g["rows"][0]["tokens"]) == 2
+    st = g["groups"][0]["steps"]
+    assert st and all("net_requests" in s and "engram_misses" in s for s in st)
+    assert "prefill" in g["groups"][0] and "total" in g["groups"][0]
