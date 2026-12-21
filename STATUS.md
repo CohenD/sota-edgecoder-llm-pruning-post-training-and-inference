@@ -16,6 +16,14 @@ privately (see CLAUDE.md)._
   - Refuses hash or group routing.
 - DeepSeek-V4.1 KB 1.3.0: complete list of expert-indexed tensors (`routing_math.md` §7).
 - Equivalence and size results are private until the owner reviews them.
+- **Layer-local recovery utilities** for pruned MoE layers (`src/edgecoder/train/layer_local.py`, tests in
+  `tests/test_layer_local.py`, CPU-only):
+  - router adaptation (selection-bias correction + low-rank gate update), shared-expert and expert LoRA;
+  - an exact Gram-matrix reconstruction loss;
+  - two-stage routing consistent with training;
+  - reduced top-k support.
+
+  Recovery runs on the flagship are queued; results are private.
 
 ## Added 2026-12-18
 - **Data v2.1:** repository split keyed on the repository name, so a renamed or forked repository
