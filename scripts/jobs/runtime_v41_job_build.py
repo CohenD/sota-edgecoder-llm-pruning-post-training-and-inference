@@ -1,4 +1,4 @@
-"""Assemble the self-contained RUNTIME_v41 Colab job (v2 driver): PAYLOAD (runtime + builder sources, keep-sets,
+"""Assemble the self-contained RUNTIME_v41 Colab job (v2 driver): PAYLOAD (runtime + builder sources, expert subsets,
 HumanEval+ chat prompts, cfg) + runtime_v41_job.py.
 
 The expert set is a parameter:

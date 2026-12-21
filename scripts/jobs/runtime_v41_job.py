@@ -1,15 +1,15 @@
 """RUNTIME_v41 GPU job driver, v2 (runs on the Colab VM). Assembled into one file by runtime_v41_job_build.py, which
-prepends PAYLOAD = {sources, keep-sets (parameter), prompts, cfg}. Steps:
+prepends PAYLOAD = {sources, expert subsets (parameter), prompts, cfg}. Steps:
  1. hardware report; expert tier (resident if the GPU holds experts + spine, else pinned host RAM + device LRU);
     abort if neither fits; Engram scale tables local only if host RAM allows;
  2. GPU self-check of the compiled pieces (fused FP4 dequant must be bit-exact, fused Sinkhorn close); off on failure;
- 3. build the first keep-set from Hub byte ranges through the builder plan; every prompt's prefill Engram rows are
+ 3. build the first expert subset from Hub byte ranges through the builder plan; every prompt's prefill Engram rows are
     fetched in the background while weights load;
  4. batched greedy generation of the HumanEval+ prompts (chat mode, left-padded parity groups, stop at EOS or at a
     closed code block); per step wall time split into Engram stall vs the rest, network requests/bytes,
     Engram hits/misses, expert-tier H2D;
  5. teacher-forced check on the first rows: unpadded full recompute (B=1) vs the batched greedy tokens;
- 6. if time and memory allow, swap to the next keep-set (nested ids reused on the device) and repeat on the same
+ 6. if time and memory allow, swap to the next expert subset (nested ids reused on the device) and repeat on the same
     prompts; everything to $RT_BASE/rt_out (+ tar), written incrementally.
 """
 
