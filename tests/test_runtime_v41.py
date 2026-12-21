@@ -1,0 +1,256 @@
+"""Offline tests for edgecoder.flagship.runtime_v41 (no network, no checkpoint, synthetic tensors only)."""
+
+from __future__ import annotations
+
+import types
+
+import numpy as np
+import pytest
+import torch
+from torch import nn
+
+from edgecoder.flagship import runtime_v41 as R
+
+BF16, F32 = torch.bfloat16, torch.float32
+
+
+def _naive_e8m0(s):
+    return torch.tensor([2.0 ** (int(v) - 127) for v in s.view(torch.uint8).flatten()], dtype=F32).view(s.shape)
+
+
+def test_e8m0_to_f32_matches_definition():
+    s = torch.arange(0, 255, dtype=torch.uint8)
+    assert torch.equal(R.e8m0_to_f32(s), _naive_e8m0(s))
+
+
+def test_deq_fp4_matches_naive():
+    g = torch.Generator().manual_seed(0)
+    out, inn = 8, 64
+    w = torch.randint(0, 256, (out, inn // 2), dtype=torch.uint8, generator=g)
+    s = torch.randint(110, 135, (out, inn // 32), dtype=torch.uint8, generator=g)
+    grid = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0]
+    vals = torch.empty(out, inn)
+    for r in range(out):
+        for c in range(inn // 2):
+            b = int(w[r, c])
+            vals[r, 2 * c], vals[r, 2 * c + 1] = grid[b & 15], grid[b >> 4]  # low nibble first
+    ref = (vals * _naive_e8m0(s).repeat_interleave(32, 1)).to(BF16)
+    assert torch.equal(R.deq_fp4(w, s), ref)
+    s0 = s.clone()
+    s0[0, 0] = 0  # exact fp32 path for the subnormal scale
+    ref0 = (vals * _naive_e8m0(s0).repeat_interleave(32, 1)).to(BF16)
+    assert torch.equal(R.deq_fp4(w, s0), ref0)
+
+
+@pytest.mark.parametrize("shape", [(64, 96), (70, 100), (4096, 64)])
+def test_deq_fp8_matches_naive(shape):
+    g = torch.Generator().manual_seed(1)
+    o, i = shape
+    w = torch.randint(0, 256, (o, i), dtype=torch.uint8, generator=g)
+    w[(w & 0x7F) == 0x7F] = 0  # drop NaN encodings
+    s = torch.randint(100, 140, ((o + 31) // 32, (i + 31) // 32), dtype=torch.uint8, generator=g)
+    sf = _naive_e8m0(s).repeat_interleave(32, 0)[:o].repeat_interleave(32, 1)[:, :i]
+    ref = (w.view(torch.float8_e4m3fn).float() * sf).to(BF16)
+    assert torch.equal(R.deq_fp8(w, s), ref)
+
+
+def test_act_quant_pow2_scale_and_fp8_values():
+    x = torch.randn(3, 128, dtype=BF16) * 5
+    y, s = R.act_quant(x.clone(), 32, "ue8m0")
+    assert y.dtype == torch.float8_e4m3fn and s.shape == (3, 4)
+    m, _ = torch.frexp(s)
+    assert torch.all(m == 0.5)  # exact powers of two
+    xr = R.act_quant(x.clone(), 32, "ue8m0", inplace=True)
+    assert (xr.float() - x.float()).abs().max() <= x.float().abs().max() / 8
+
+
+def test_fp4_act_quant_on_grid():
+    x = torch.randn(2, 64, dtype=F32)
+    q = R.fp4_act_quant(x.clone(), 32, inplace=True)
+    amax = x.abs().unflatten(-1, (2, 32)).amax(-1, keepdim=True)
+    s = R._round_scale_pow2(amax / 6.0)
+    grid = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6])
+    v = (q.unflatten(-1, (2, 32)) / s).abs()
+    assert torch.all((v.unsqueeze(-1) == grid).any(-1))
+
+
+def test_sparse_attn_matches_dense_with_sink():
+    torch.manual_seed(0)
+    b, m, h, d, n = 1, 5, 2, 8, 7
+    q = torch.randn(b, m, h, d, dtype=BF16)
+    kv = torch.randn(b, n, d, dtype=BF16)
+    sink = torch.randn(h)
+    idx = torch.tensor([[[0, 1, 2, -1], [1, 2, 3, 4], [0, -1, -1, -1], [5, 6, 0, 1], [2, 3, 4, 5]]], dtype=torch.int32)
+    out = R.sparse_attn(q, kv, sink, idx, 0.3)
+    for t in range(m):
+        ids = [i for i in idx[0, t].tolist() if i >= 0]
+        g = kv[0, ids].float()
+        sc = (q[0, t].float() @ g.T) * 0.3  # [h, k]
+        mx = sc.amax(-1, keepdim=True)
+        p = torch.exp(sc - mx)
+        den = p.sum(-1) + torch.exp(sink - mx.squeeze(-1))
+        ref = (p.to(BF16).float() @ g) / den[:, None]
+        assert torch.allclose(out[0, t].float(), ref, atol=1e-2, rtol=1e-2)
+
+
+def test_route_lowest_id_tiebreak_and_pruned_equals_masked():
+    torch.manual_seed(0)
+    n, d, k = 32, 64, 6
+    w = torch.randn(n, d)
+    w[10] = w[3]  # identical rows and bias: exact ties
+    w[20] = w[3]
+    bias = torch.randn(n) * 0.1
+    bias[10] = bias[20] = bias[3] = 50.0  # force the tie group onto the top-k boundary
+    bias[[0, 1, 2, 4, 5]] = 100.0
+    x = torch.randn(4, d)
+    wt, it = R.route(x, w, bias, k, 1.5, gate_gemm="rowdot")
+    assert torch.all(it[:, :5].sort(-1).values == torch.tensor([0, 1, 2, 4, 5]))
+    assert torch.all(it[:, 5] == 3)  # lowest id of the tied {3, 10, 20}
+    assert torch.allclose(wt.sum(-1), torch.full((4,), 1.5))
+    keep = torch.tensor(sorted(set(range(0, n, 2)) | {3}))
+    allowed = torch.zeros(n, dtype=torch.bool)
+    allowed[keep] = True
+    wm, im = R.route(x, w, bias, k, 1.5, allowed=allowed, gate_gemm="rowdot")
+    wp, ip = R.route(x, w[keep], bias[keep], k, 1.5, gate_gemm="rowdot")
+    assert torch.equal(keep[ip], im) and torch.equal(wp, wm)
+
+
+class _Expert(nn.Module):
+    """Mirror of the reference Expert (inference/model.py:L832-L853) for the PackedMoE test."""
+
+    def __init__(self, dim, inter, dtype=None, swiglu_limit=0.0):
+        super().__init__()
+        self.w1, self.w2, self.w3 = (types.SimpleNamespace() for _ in range(3))
+        self.swiglu_limit = swiglu_limit
+
+    def forward(self, x, weights=None):
+        gate = R.qlinear(x, self.w1.weight).float()
+        up = R.qlinear(x, self.w3.weight).float()
+        up = up.clamp(-self.swiglu_limit, self.swiglu_limit)
+        gate = gate.clamp(max=self.swiglu_limit)
+        y = torch.nn.functional.silu(gate) * up
+        if weights is not None:
+            y = weights * y
+        return R.qlinear(y.to(x.dtype), self.w2.weight)
+
+
+class _Lin(nn.Module):
+    pass
+
+
+def _packed_store(n, dim, inter, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    st = R.ResidentExpertStore("cpu")
+    shapes = [(inter, dim // 2), (inter, dim // 32), (dim, inter // 2), (dim, inter // 32), (inter, dim // 2),
+              (inter, dim // 32)]
+    st.allocate(0, n, shapes)
+    for i in range(n):
+        parts = [torch.randint(0, 256, s, dtype=torch.uint8, generator=g) if j % 2 == 0 else
+                 torch.randint(118, 128, s, dtype=torch.uint8, generator=g) for j, s in enumerate(shapes)]
+        st.put(0, i, parts)
+    return st
+
+
+def _moe(store, gate_w, gate_b, allowed=None):
+    args = types.SimpleNamespace(dim=64, n_activated_experts=2, route_scale=1.5, norm_topk_prob=True, gate_temp=1.0,
+                                 score_func="sqrtsoftplus", moe_inter_dim=64, swiglu_limit=10.0)
+    M = types.SimpleNamespace(Expert=_Expert)
+    shared = nn.Identity()
+    return R.PackedMoE(M, args, 0, gate_w, gate_b, shared, store, allowed=allowed, gate_gemm="rowdot")
+
+
+def test_packed_moe_pruned_equals_masked():
+    torch.manual_seed(0)
+    n, dim = 12, 64
+    full = _packed_store(n, dim, 64)
+    keep = [1, 4, 5, 9, 11]
+    sub = R.ResidentExpertStore("cpu")
+    sub.allocate(0, len(keep), [tuple(t.shape[1:]) for t in full.layers[0]])
+    for j, o in enumerate(keep):
+        sub.put(0, j, list(full.expert(0, o)))
+    gw, gb = torch.randn(n, dim), torch.randn(n) * 0.01
+    allowed = torch.zeros(n, dtype=torch.bool)
+    allowed[keep] = True
+    x = torch.randn(9, dim, dtype=BF16)
+    ym = _moe(full, gw, gb, allowed)(x.clone())
+    yp = _moe(sub, gw[keep], gb[keep])(x.clone())
+    assert torch.equal(ym, yp)
+    yn = _moe(full, gw, gb)(x.clone())  # unmasked differs (sanity: the mask matters)
+    assert not torch.equal(yn, ym)
+
+
+class _FakeReader:
+    def __init__(self, blobs):
+        self.blobs, self.calls = blobs, 0
+
+    def get(self, fname, start, end, cat="weights"):
+        self.calls += 1
+        return self.blobs[fname][start:end]
+
+
+class _FakeSrc:
+    def __init__(self, meta):
+        self.meta = meta
+
+    def weight_map(self):
+        return {n: "s" for n in self.meta}
+
+    def header(self, shard):
+        return 0, self.meta, {}
+
+
+def test_engram_row_cache_hits_and_dequant():
+    rows, dim = 50, 64
+    g = torch.Generator().manual_seed(0)
+    W = torch.randint(0, 256, (rows, dim), dtype=torch.uint8, generator=g)
+    W[(W & 0x7F) == 0x7F] = 0
+    S = torch.randint(115, 130, (rows, dim // 32), dtype=torch.uint8, generator=g)
+    blob = W.numpy().tobytes() + S.numpy().tobytes()
+    meta = {"layers.1.engram.embed.weight": {"data_offsets": [0, W.numel()], "shape": [rows, dim]},
+            "layers.1.engram.embed.scale": {"data_offsets": [W.numel(), W.numel() + S.numel()], "shape": [rows, dim // 32]}}
+    rd = _FakeReader({"s": blob})
+    cache = R.EngramRowCache(rd, _FakeSrc(meta), [1], capacity_rows=6, workers=2)
+    emb = R.EngramRowsEmbedding(cache, 1, "cpu")
+    ids = torch.tensor([[[3, 7, 3], [9, 7, 1]]])
+    cache.prefetch(1, ids.numpy())
+    out = emb(ids)
+    ref = (W[ids].view(torch.float8_e4m3fn).float().unflatten(-1, (-1, 32))
+           * _naive_e8m0(S[ids]).unsqueeze(-1)).flatten(-2).to(BF16)
+    assert torch.equal(out, ref)
+    assert cache.stats["misses"] == 4 and cache.stats["hits"] == 0 and rd.calls == 8
+    cache.prefetch(1, np.array([3, 7, 12]))
+    emb(torch.tensor([3, 7, 12]))
+    assert cache.stats["hits"] == 2 and cache.stats["misses"] == 5
+    assert len(cache.lru) <= 6  # LRU bounded
+
+
+def test_byte_lru_evicts():
+    c = R.ByteLRU(10)
+    for i in range(5):
+        c.get(i, lambda i=i: bytes(4))
+    assert c.size <= 10 and c.misses == 5
+    c.get(4, lambda: b"x")
+    assert c.hits == 1
+
+
+def test_memory_plan_exact_expert_bytes():
+    mp = R.memory_plan([64] * 40, spine_runtime_bytes=10, kv_bytes=1)
+    assert mp["experts_packed"] == 40 * 64 * 18_800_640
+    assert mp["total"] == mp["experts_packed"] + 11
+
+
+def test_host_expert_store_lru_and_equality():
+    st = R.HostExpertStore("cpu", cache_bytes=8 * 18_800_640, pin=False)
+    shapes = [(4, 8), (4, 1), (8, 4), (8, 1), (4, 8), (4, 1)]
+    st.allocate(0, 12, shapes)
+    g = torch.Generator().manual_seed(0)
+    parts = [[torch.randint(0, 256, s, dtype=torch.uint8, generator=g) for s in shapes] for _ in range(12)]
+    for i in range(12):
+        st.put(0, i, parts[i])
+    for i in range(12):
+        assert all(torch.equal(a, b) for a, b in zip(st.expert(0, i), parts[i], strict=True))
+    assert st.stats["misses"] == 12 and len(st.cache) == 8  # capacity floor is 8 experts
+    st.expert(0, 11)
+    assert st.stats["hits"] == 1
+    st.drop_layer(0)
+    assert not st.cache

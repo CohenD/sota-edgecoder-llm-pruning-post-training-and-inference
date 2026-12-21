@@ -1,0 +1,1164 @@
+"""Portable incremental-decoding runtime for DeepSeek-V4.1-Flash(-1214), with physically pruned experts.
+
+Method code only: no expert-subset data, no results.
+
+What it is
+----------
+* The pinned, unmodified reference ``inference/model.py`` / ``engram.py`` drive the forward pass
+  (``Block``, ``Attention`` with its window / compressor / indexer caches, hyper-connections, Engram
+  gating). The reference's ``kernel`` module (tilelang, FP8 tensor cores, i.e. sm89+) is replaced
+  by portable PyTorch shims, so the same code runs on CPU, A100 (sm80) or Blackwell.
+* Numerics follow the reference GEMM contract: activations are FP8-quantised per 32 values with a
+  power-of-two scale (``act_quant``), weights are the stored FP8 / MXFP4 values times their E8M0
+  scales (both exact in bf16), products are accumulated in fp32 and returned in bf16. Only the
+  summation order differs from the tilelang kernels.
+* Weights are read straight from Hub byte ranges through the expert-pruning builder's plan
+  (:mod:`edgecoder.flagship.prune_checkpoint`), so a pruned model is assembled in memory without
+  writing a checkpoint. Non-uniform per-layer counts need no padding.
+* Routed experts stay packed (MXFP4 + E8M0, 18,800,640 B each) and are dequantised on the fly for
+  the experts a step selects; the dense spine is dequantised once to bf16.
+* Routing: the reference gate (sqrt-softplus scores, selection bias, renormalised unbiased weights
+  x route_scale) with a deterministic lowest-id tie-break (stable sort) and an optional
+  row-count-independent gate GEMM (one gemv per expert row), so pruned == masked can hold bit for
+  bit on CPU.
+* Engram rows are fetched on demand by HTTP range with an LRU; this is a functional-testing
+  workaround (network latency per decode step), not a deployment design. Network, cache and compute
+  are instrumented separately.
+* DSpark (``mtp.*``) is not loaded. :meth:`V41Runtime.forward` can capture the target-layer hidden
+  states the draft head reads (``capture_dspark``); :meth:`V41Runtime.draft` is the hook.
+"""
+
+from __future__ import annotations
+
+import collections
+import concurrent.futures as cf
+import http.client
+import importlib.util
+import json
+import os
+import ssl
+import sys
+import threading
+import time
+import types
+import urllib.parse
+from collections.abc import Callable, Iterable
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from edgecoder.flagship import prune_checkpoint as P
+
+REPO = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+REV = "1589ebaad349c28fa53ee02584ff0b48c1728522"
+BF16, F32 = torch.bfloat16, torch.float32
+EXPERT_BYTES = 18_800_640  # one routed expert, w1/w2/w3 MXFP4 weights + E8M0 scales
+EXPERT_PARTS = ("w1", "w2", "w3")
+REF_FILES = ("inference/model.py", "inference/engram.py", "inference/config.json", "config.json",
+             "tokenizer.json", "tokenizer_config.json")
+
+# ============================================================================ HTTP range reads
+
+
+def _ssl_ctx() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    for p in (os.environ.get("SSL_CERT_FILE"), os.environ.get("REQUESTS_CA_BUNDLE")):
+        if p and os.path.exists(p):
+            ctx.load_verify_locations(p)
+            break
+    return ctx
+
+
+class _Conn:
+    def __init__(self, host: str, ctx: ssl.SSLContext, proxy, timeout: float):
+        self.host, self.ctx, self.proxy, self.timeout = host, ctx, proxy, timeout
+        self.c = None
+
+    def request(self, path: str, headers: dict) -> tuple[int, dict, bytes]:
+        err = None
+        for attempt in range(5):
+            try:
+                if self.c is None:
+                    if self.proxy is not None and self.proxy.hostname:
+                        self.c = http.client.HTTPSConnection(self.proxy.hostname, self.proxy.port, context=self.ctx,
+                                                             timeout=self.timeout)
+                        self.c.set_tunnel(self.host, 443)
+                    else:
+                        self.c = http.client.HTTPSConnection(self.host, 443, context=self.ctx, timeout=self.timeout)
+                self.c.request("GET", path, headers=headers)
+                r = self.c.getresponse()
+                return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+            except (http.client.HTTPException, OSError) as e:
+                err = e
+                self.c = None
+                time.sleep(0.5 * (attempt + 1))
+        raise OSError(f"request failed after retries: {self.host}{path[:80]}: {err}")
+
+
+class RangeReader:
+    """Byte-range reads of a pinned Hub revision over persistent per-thread connections.
+
+    The signed CDN location of each file is resolved once and refreshed on failure or after 30 min.
+    Every read is attributed to a category (``weights``, ``engram``, ...) with bytes, request count and
+    wall seconds, so network traffic can be reported apart from compute. Only public identifiers
+    (repo id, revision, file names) are sent."""
+
+    def __init__(self, repo: str = REPO, revision: str = REV, host: str = "huggingface.co",
+                 user_agent: str = "edgecoder-runtime/0.1", timeout: float = 120.0):
+        self.repo, self.rev, self.host, self.ua, self.timeout = repo, revision, host, user_agent, timeout
+        px = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+        self.proxy = urllib.parse.urlparse(px) if px else None
+        self.ctx = _ssl_ctx()
+        self._tl = threading.local()
+        self._signed: dict[str, tuple[str, str, float]] = {}
+        self._lock = threading.Lock()
+        self.stats: dict[str, dict] = collections.defaultdict(lambda: {"bytes": 0, "requests": 0, "seconds": 0.0})
+
+    def _conn(self, host: str) -> _Conn:
+        d = getattr(self._tl, "conns", None)
+        if d is None:
+            d = self._tl.conns = {}
+        if host not in d:
+            d[host] = _Conn(host, self.ctx, self.proxy, self.timeout)
+        return d[host]
+
+    def _resolve(self, fname: str, force: bool = False) -> tuple[str, str]:
+        with self._lock:
+            s = self._signed.get(fname)
+            if s and not force and time.time() - s[2] < 1800:
+                return s[0], s[1]
+        path = f"/{self.repo}/resolve/{self.rev}/{urllib.parse.quote(fname)}"
+        st, hd, _ = self._conn(self.host).request(path, {"User-Agent": self.ua, "Range": "bytes=0-0"})
+        if st in (301, 302, 303, 307, 308):
+            u = urllib.parse.urlparse(urllib.parse.urljoin(f"https://{self.host}{path}", hd["location"]))
+            host, p = u.netloc, u.path + ("?" + u.query if u.query else "")
+        elif st in (200, 206):
+            host, p = self.host, path
+        else:
+            raise OSError(f"resolve {fname}: HTTP {st}")
+        with self._lock:
+            self._signed[fname] = (host, p, time.time())
+        return host, p
+
+    def get(self, fname: str, start: int, end: int, cat: str = "weights") -> bytes:
+        """Bytes [start, end) of a repo file."""
+        if end <= start:
+            return b""
+        t0 = time.time()
+        st = None
+        for attempt in range(4):
+            host, p = self._resolve(fname, force=attempt > 0)
+            st, _, body = self._conn(host).request(p, {"User-Agent": self.ua, "Range": f"bytes={start}-{end - 1}"})
+            if st == 206 and len(body) == end - start:
+                with self._lock:
+                    s = self.stats[cat]
+                    s["bytes"] += len(body)
+                    s["requests"] += 1
+                    s["seconds"] += time.time() - t0
+                return body
+            if st == 200:
+                raise OSError("server ignored Range (would download the whole file)")
+        raise OSError(f"range read failed {fname} [{start},{end}): HTTP {st}")
+
+    def get_file(self, fname: str) -> bytes:
+        host, p = self._resolve(fname)
+        st, _, body = self._conn(host).request(p, {"User-Agent": self.ua})
+        if st != 200:
+            host, p = self._resolve(fname, force=True)
+            st, _, body = self._conn(host).request(p, {"User-Agent": self.ua})
+        if st != 200:
+            raise OSError(f"GET {fname}: HTTP {st}")
+        return body
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {k: dict(v) for k, v in self.stats.items()}
+
+
+def hub_source(reader: RangeReader, workers: int = 32, chunk: int = 8 << 20) -> P.HubSource:
+    """The builder's Source over :class:`RangeReader` (category ``weights``)."""
+    src = P.HubSource(reader.repo, reader.rev, read_range=lambda f, s, e: reader.get(f, s, e, "weights"),
+                      workers=workers, chunk=chunk)
+    src.read_json = lambda rel: json.loads(reader.get_file(rel))  # type: ignore[method-assign]
+    return src
+
+
+def fetch_reference(reader: RangeReader, dest: str) -> str:
+    """Download the pinned reference code, configs and tokenizer files (a few MB) into ``dest``."""
+    for f in REF_FILES:
+        out = os.path.join(dest, f)
+        if not os.path.exists(out):
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            data = reader.get_file(f)
+            with open(out + ".partial", "wb") as fh:
+                fh.write(data)
+            os.replace(out + ".partial", out)
+    return dest
+
+
+# ============================================================================ portable kernel shims
+
+
+def _round_scale_pow2(v: torch.Tensor) -> torch.Tensor:
+    """kernel.py fast_round_scale: 2**ceil(log2(v)) by IEEE bit manipulation (v fp32, > 0)."""
+    bits = v.contiguous().view(torch.int32)
+    e = ((bits >> 23) & 0xFF) - 127 + ((bits & 0x7FFFFF) != 0).to(torch.int32)
+    return ((e + 127) << 23).view(torch.float32)
+
+
+def act_quant(x, block_size=128, scale_fmt=None, scale_dtype=torch.float32, inplace=False):
+    """kernel.py act_quant: per-block FP8 E4M3, amax floored at 1e-4, power-of-two scale with scale_fmt."""
+    n = x.size(-1)
+    assert n % block_size == 0
+    xf = x.float().unflatten(-1, (n // block_size, block_size))
+    amax = xf.abs().amax(-1, keepdim=True).clamp_min(1e-4)
+    s = _round_scale_pow2(amax * (1.0 / 448.0)) if scale_fmt is not None else amax * (1.0 / 448.0)
+    y = (xf / s).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    if inplace:
+        x.copy_((y.float() * s).to(x.dtype).flatten(-2))
+        return x
+    return y.flatten(-2), s.squeeze(-1)
+
+
+def _fp4_round(v: torch.Tensor) -> torch.Tensor:
+    """Round-to-nearest-even onto the E2M1 grid {0, .5, 1, 1.5, 2, 3, 4, 6} (|v| <= 6)."""
+    a = v.abs()
+    step = torch.where(a < 2, 0.5, torch.where(a < 4, 1.0, 2.0))
+    return torch.copysign(torch.round(a / step) * step, v)
+
+
+def fp4_act_quant(x, block_size=32, inplace=False, scale_dtype=torch.float8_e8m0fnu):
+    """kernel.py fp4_quant (model.py only uses the in-place quantise-dequantise form)."""
+    assert inplace, "model.py only uses the in-place form"
+    n = x.size(-1)
+    xf = x.float().unflatten(-1, (n // block_size, block_size))
+    amax = xf.abs().amax(-1, keepdim=True)
+    if scale_dtype == torch.float8_e4m3fn:
+        amax = amax.clamp_min(6 * 2.0**-9)
+        s = (amax / 6.0).to(torch.float8_e4m3fn).float()
+    else:
+        amax = amax.clamp_min(6 * 2.0**-126)
+        s = _round_scale_pow2(amax * (1.0 / 6.0))
+    q = _fp4_round((xf / s).clamp(-6.0, 6.0))
+    x.copy_((q * s).to(x.dtype).flatten(-2))
+    return x
+
+
+def sparse_attn(q, kv, attn_sink, topk_idxs, softmax_scale, q_chunk=64):
+    """kernel.py sparse_attn: gathered-index attention with a per-head sink in the denominator. fp32 QK^T
+    and PV, P cast to bf16 before PV, index -1 contributes nothing, running max floored at -1e30."""
+    b, m, h, _ = q.shape
+    o = torch.empty_like(q)
+    sink = attn_sink.float()
+    for bi in range(b):
+        for m0 in range(0, m, q_chunk):
+            m1 = min(m, m0 + q_chunk)
+            idx = topk_idxs[bi, m0:m1].to(device=kv.device, dtype=torch.long)
+            valid = idx >= 0
+            g = kv[bi][idx.clamp_min(0)].float() * valid.unsqueeze(-1)
+            qq = q[bi, m0:m1].float()
+            s = torch.bmm(qq, g.transpose(1, 2)) * softmax_scale
+            s = s.masked_fill(~valid.unsqueeze(1), float("-inf"))
+            mx = s.amax(-1, keepdim=True).clamp_min(-1e30)
+            p = torch.exp(s - mx)
+            denom = p.sum(-1) + torch.exp(sink.view(1, h) - mx.squeeze(-1))
+            out = torch.bmm(p.to(BF16).float(), g) / denom.unsqueeze(-1)
+            o[bi, m0:m1] = out.to(q.dtype)
+    return o
+
+
+def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult=4, sinkhorn_iters=20, eps=1e-6):
+    """kernel.py hc_split_sinkhorn."""
+    hc = hc_mult
+    m = mixes.float()
+    pre = torch.sigmoid(m[..., :hc] * hc_scale[0] + hc_base[:hc]) + eps
+    post = 2 * torch.sigmoid(m[..., hc:2 * hc] * hc_scale[1] + hc_base[hc:2 * hc])
+    comb = (m[..., 2 * hc:] * hc_scale[2] + hc_base[2 * hc:]).unflatten(-1, (hc, hc))
+    comb = comb.softmax(-1) + eps
+    comb = comb / (comb.sum(-2, keepdim=True) + eps)
+    for _ in range(sinkhorn_iters - 1):
+        comb = comb / (comb.sum(-1, keepdim=True) + eps)
+        comb = comb / (comb.sum(-2, keepdim=True) + eps)
+    return pre, post, comb
+
+
+def _no_raw_gemm(*a, **k):
+    raise NotImplementedError("raw FP8/FP4 GEMMs are bypassed by qlinear(); weights are pre-dequantised")
+
+
+def qlinear(x, weight, bias=None):
+    """Replacement for model.py ``linear()``: for quantised weights (``weight.qkind`` set) the activation is
+    FP8-quantised per 32 with a power-of-two scale, as in the reference GEMM path, then multiplied by the
+    exactly dequantised bf16 weight (fp32 accumulation, bf16 out)."""
+    assert bias is None
+    if getattr(weight, "qkind", None) is None:
+        return F.linear(x, weight)
+    xq, s = act_quant(x.to(BF16), 32, "ue8m0", torch.float8_e8m0fnu, inplace=False)
+    xd = (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(BF16)
+    return F.linear(xd, weight)
+
+
+# ============================================================================ dequantisation
+
+_FP4 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+                    dtype=BF16)
+# byte -> (low nibble, high nibble) as two bf16 packed in one int32 (low nibble = first element)
+_LUT2_CPU = torch.stack([_FP4[torch.arange(256) & 15], _FP4[torch.arange(256) >> 4]], -1).contiguous().view(
+    torch.int32).view(256, 1)
+_LUTS: dict = {}
+
+
+def _lut(device) -> torch.Tensor:
+    key = str(device)
+    if key not in _LUTS:
+        _LUTS[key] = _LUT2_CPU.to(device)
+    return _LUTS[key]
+
+
+def e8m0_to_f32(s: torch.Tensor) -> torch.Tensor:
+    """E8M0 bytes -> fp32 2**(e-127) by bit manipulation (portable; e == 0 gives the subnormal 2**-127)."""
+    e = s.view(torch.uint8).to(torch.int32)
+    f = (e << 23).view(torch.float32)
+    return torch.where(e == 0, torch.full_like(f, 2.0**-127), f)
+
+
+def deq_fp4(w: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    """Packed E2M1 [out, in/2] (low nibble first) + E8M0 [out, in/32] -> bf16 [out, in] (exact)."""
+    out = w.shape[0]
+    v = F.embedding(w.view(torch.uint8).int(), _lut(w.device)).view(torch.int32).view(BF16).view(out, -1, 32)
+    su = s.view(torch.uint8)
+    if int(su.min()) == 0:  # 2**-127 is not a normal bf16; exact fp32 path
+        return (v.float() * e8m0_to_f32(su).unsqueeze(-1)).to(BF16).view(out, -1)
+    sc = (su.to(torch.int16) << 7).view(BF16)  # bf16 whose exponent field is e: 2**(e-127)
+    return (v * sc.unsqueeze(-1)).view(out, -1)
+
+
+def deq_fp8(w: torch.Tensor, s: torch.Tensor, block: int = 32) -> torch.Tensor:
+    """F8_E4M3 [out, in] + E8M0 [ceil(out/32), ceil(in/32)] -> bf16 (exact)."""
+    o, i = w.shape
+    w8 = w.view(torch.float8_e4m3fn)
+    if o % block or i % block:
+        sf = e8m0_to_f32(s).repeat_interleave(block, 0)[:o].repeat_interleave(block, 1)[:, :i]
+        return (w8.float() * sf).to(BF16)
+    sf = e8m0_to_f32(s)  # [o/32, i/32]: broadcast per block, row-chunked to bound the fp32 temporary
+    out = torch.empty(o, i, dtype=BF16, device=w.device)
+    rows = max(block, (1 << 22) // i // block * block)
+    for r0 in range(0, o, rows):
+        r1 = min(o, r0 + rows)
+        blk = w8[r0:r1].float().view((r1 - r0) // block, block, i // block, block)
+        out[r0:r1] = (blk * sf[r0 // block:r1 // block, None, :, None]).view(r1 - r0, i).to(BF16)
+    return out
+
+
+_ST_DTYPES = {"BF16": torch.bfloat16, "F32": torch.float32, "F16": torch.float16, "F8_E4M3": torch.float8_e4m3fn,
+              "F8_E8M0": torch.uint8, "I8": torch.uint8, "U8": torch.uint8, "I64": torch.int64, "I32": torch.int32}
+
+
+def to_tensor(raw: bytes, dtype: str, shape) -> torch.Tensor:
+    return torch.frombuffer(bytearray(raw), dtype=_ST_DTYPES[dtype]).reshape(shape)
+
+
+# ============================================================================ reference modules
+
+
+def load_reference(ref_dir: str):
+    """Import the pinned ``model.py`` / ``engram.py`` with the portable kernel shims. Vision is stubbed out
+    (text-only). Returns (model_module, engram_module)."""
+    kern = types.ModuleType("kernel")
+    kern.act_quant, kern.fp4_act_quant = act_quant, fp4_act_quant
+    kern.fp8_gemm = kern.fp4_gemm = _no_raw_gemm
+    kern.sparse_attn, kern.hc_split_sinkhorn = sparse_attn, hc_split_sinkhorn
+    sys.modules["kernel"] = kern
+    ip = types.ModuleType("image_processor")
+    ip.IMAGE, ip.IMAGE_END, ip.IMAGE_NEW_LINE, ip.IMAGE_START = 0, 1, 2, 3
+    sys.modules["image_processor"] = ip
+    vis = types.ModuleType("vision")
+
+    class _NoVision(nn.Module):
+        def __init__(self, *a, **k):
+            raise RuntimeError("vision disabled")
+
+    vis.ViT = vis.Aligner = _NoVision
+    sys.modules["vision"] = vis
+    mods = {}
+    for name in ("engram", "model"):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(ref_dir, "inference", f"{name}.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        mods[name] = mod
+    M = mods["model"]
+    M.linear = qlinear
+    M.world_size, M.rank, M.default_dtype = 1, 0, torch.float8_e4m3fn
+    return M, mods["engram"]
+
+
+def make_args(M, cfg: dict, max_seq_len: int, max_batch: int):
+    """ModelArgs from an (optionally pruned) inference config. A per-layer expert-count list
+    (``n_routed_experts_per_layer``) is honoured through a get_moe_config override (the 3-line change a
+    non-uniform keep-set needs in the reference, inference/model.py:L142-L149)."""
+    cfg = dict(cfg)
+    per = cfg.pop("n_routed_experts_per_layer", None)
+    cfg.update(max_batch_size=max_batch, max_seq_len=max_seq_len, vision_n_layers=0)
+    args = M.ModelArgs(**{k: v for k, v in cfg.items() if k in M.ModelArgs.__dataclass_fields__})
+    if per is not None:
+        base = M.ModelArgs.get_moe_config
+
+        def gmc(layer_id, _a=args, _per=per):
+            return (_per[layer_id], _a.n_activated_experts) if layer_id < _a.n_layers else base(_a, layer_id)
+
+        args.get_moe_config = gmc
+    return args
+
+
+# ============================================================================ routing
+
+
+def rowdot_linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """x @ w.T as one gemv per output row, so every logit's reduction is the same call whatever the
+    number of rows (BLAS sgemm may block differently for a sliced gate)."""
+    return torch.stack([torch.mv(x, w[i]) for i in range(w.shape[0])], dim=-1)
+
+
+def route(x: torch.Tensor, weight_f32: torch.Tensor, bias: torch.Tensor, topk: int, route_scale: float,
+          norm_topk_prob: bool = True, gate_temp: float = 1.0, allowed: torch.Tensor | None = None,
+          tiebreak: str = "stable", gate_gemm: str = "blas") -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference ``Gate.forward`` (inference/model.py:L811-L829, sqrt-softplus, text bias) with
+    * ``allowed``: bool [n_experts]; excluded experts get a -inf biased score (masked-native arm);
+    * ``tiebreak='stable'``: exact ties in score+bias go to the lowest expert index (invariant under the
+      order-preserving renumbering of a pruned layer); ``'topk'`` = torch.topk (order unspecified);
+    * ``gate_gemm='rowdot'``: row-count-independent logits (see :func:`rowdot_linear`)."""
+    xf = x.float()
+    logits = rowdot_linear(xf, weight_f32) if gate_gemm == "rowdot" else F.linear(xf, weight_f32)
+    scores = F.softplus(logits / gate_temp).sqrt()
+    biased = scores + bias
+    if allowed is not None:
+        biased = biased.masked_fill(~allowed, float("-inf"))
+    if tiebreak == "stable":
+        indices = torch.sort(biased, dim=-1, descending=True, stable=True).indices[:, :topk]
+    else:
+        indices = biased.topk(topk, dim=-1)[1]
+    weights = scores.gather(1, indices)
+    if norm_topk_prob and topk > 1:
+        weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
+    weights = weights * route_scale
+    return weights, indices
+
+
+# ============================================================================ experts
+
+
+class ExpertStore:
+    """Packed routed experts of one model. ``expert(L, i)`` returns the six packed tensors of local expert i
+    (w1, w2, w3 weights as uint8 [out, in/2]; their E8M0 scales as uint8 [out, in/32]) on the compute device."""
+
+    def expert(self, L: int, i: int) -> tuple[torch.Tensor, ...]:
+        raise NotImplementedError
+
+    def resident_bytes(self) -> int:
+        return 0
+
+
+class ResidentExpertStore(ExpertStore):
+    """All kept experts of every layer resident on one device, packed (no padding: per-layer counts)."""
+
+    def __init__(self, device):
+        self.device = torch.device(device)
+        self.layers: dict[int, list[torch.Tensor]] = {}
+
+    def allocate(self, L: int, n: int, shapes: list[tuple[int, int]]):
+        self.layers[L] = [torch.empty((n, *s), dtype=torch.uint8, device=self.device) for s in shapes]
+
+    def put(self, L: int, i: int, parts: list[torch.Tensor]):
+        for dst, src in zip(self.layers[L], parts, strict=True):
+            dst[i].copy_(src.view(torch.uint8).view(dst.shape[1:]), non_blocking=False)
+
+    def drop_layer(self, L: int):
+        self.layers.pop(L, None)
+
+    def expert(self, L, i):
+        return tuple(t[i] for t in self.layers[L])
+
+    def resident_bytes(self):
+        return sum(t.numel() for ts in self.layers.values() for t in ts)
+
+
+class HostExpertStore(ResidentExpertStore):
+    """Packed experts in host RAM (pinned when possible) with a device-side LRU of packed experts: a miss copies
+    one expert (18.8 MB) host -> device. Counters: hits, misses, bytes copied, seconds spent in copies."""
+
+    def __init__(self, device, cache_bytes: int, pin: bool = True):
+        super().__init__("cpu")
+        self.dev = torch.device(device)
+        self.cap = max(8, int(cache_bytes // EXPERT_BYTES))
+        self.pin = pin
+        self.cache: collections.OrderedDict = collections.OrderedDict()
+        self.stats = {"hits": 0, "misses": 0, "h2d_bytes": 0, "h2d_s": 0.0}
+
+    def allocate(self, L, n, shapes):
+        def mk(s):
+            t = torch.empty((n, *s), dtype=torch.uint8)
+            if self.pin:
+                try:
+                    return t.pin_memory()
+                except RuntimeError:
+                    self.pin = False
+            return t
+        self.layers[L] = [mk(s) for s in shapes]
+
+    def drop_layer(self, L):
+        super().drop_layer(L)
+        for k in [k for k in self.cache if k[0] == L]:
+            del self.cache[k]
+
+    def expert(self, L, i):
+        key = (L, i)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            self.stats["hits"] += 1
+            return self.cache[key]
+        t0 = time.time()
+        out = tuple(t[i].to(self.dev, non_blocking=self.pin) for t in self.layers[L])
+        self.stats["misses"] += 1
+        self.stats["h2d_bytes"] += EXPERT_BYTES
+        self.cache[key] = out
+        while len(self.cache) > self.cap:
+            self.cache.popitem(last=False)
+        self.stats["h2d_s"] += time.time() - t0
+        return out
+
+    def device_bytes(self) -> int:
+        return len(self.cache) * EXPERT_BYTES
+
+
+class ByteLRU:
+    """Bounded LRU of raw byte ranges keyed by (shard, start, end); shared between arms on CPU tests."""
+
+    def __init__(self, capacity_bytes: int):
+        self.cap, self.size = capacity_bytes, 0
+        self.d: collections.OrderedDict = collections.OrderedDict()
+        self.hits = self.misses = 0
+        self._lock = threading.Lock()
+
+    def get(self, key, fetch: Callable[[], bytes]) -> bytes:
+        with self._lock:
+            if key in self.d:
+                self.d.move_to_end(key)
+                self.hits += 1
+                return self.d[key]
+            self.misses += 1
+        b = fetch()
+        with self._lock:
+            if key not in self.d:
+                self.d[key] = b
+                self.size += len(b)
+                while self.size > self.cap and len(self.d) > 1:
+                    _, old = self.d.popitem(last=False)
+                    self.size -= len(old)
+        return b
+
+
+class LazyExpertStore(ExpertStore):
+    """Experts fetched from the Hub when first selected (CPU verification): each expert's six tensors are
+    resolved to source byte ranges by ``ranges(L, i)`` and cached in a shared :class:`ByteLRU`."""
+
+    def __init__(self, src: P.Source, ranges: Callable[[int, int], list[tuple[str, int, int, str, list]]],
+                 cache: ByteLRU):
+        self.src, self.ranges, self.cache = src, ranges, cache
+
+    def expert(self, L, i):
+        out = []
+        for shard, a, b, dt, shape in self.ranges(L, i):
+            raw = self.cache.get((shard, a, b), lambda s=shard, a=a, b=b: self.src.read(s, a, b))
+            out.append(to_tensor(raw, dt, shape))
+        return tuple(out)
+
+
+class PackedMoE(nn.Module):
+    """``MoE.forward`` (inference/model.py:L891-L906) over packed experts: route, then for each selected
+    local expert in ascending id dequantise w1/w2/w3 (exact MXFP4 x E8M0 -> bf16) into the reference
+    ``Expert`` module and accumulate in fp32, then add the shared expert. Ascending local id equals
+    ascending original id (order-preserving renumbering), so the accumulation order of a pruned layer
+    equals that of the masked full layer."""
+
+    def __init__(self, M, args, layer_id: int, gate_weight: torch.Tensor, gate_bias: torch.Tensor,
+                 shared_experts: nn.Module, store: ExpertStore, allowed: torch.Tensor | None = None,
+                 tiebreak: str = "stable", gate_gemm: str = "blas", expert_ids: list[int] | None = None):
+        super().__init__()
+        self.layer_id, self.dim = layer_id, args.dim
+        self.n_experts, self.topk = gate_weight.shape[0], args.n_activated_experts
+        self.route_scale, self.norm_topk_prob, self.gate_temp = args.route_scale, args.norm_topk_prob, args.gate_temp
+        assert args.score_func == "sqrtsoftplus", args.score_func
+        self.gate_w = gate_weight.detach().float()  # plain tensors (not Parameters): swap_keep replaces them
+        self.gate_b = gate_bias.detach().float()
+        self.allowed = allowed
+        self.shared_experts = shared_experts
+        self.store, self.tiebreak, self.gate_gemm = store, tiebreak, gate_gemm
+        self.expert_ids = expert_ids  # local -> original id (for recording); None = identity
+        with torch.device("meta"):
+            self._ex = M.Expert(args.dim, args.moe_inter_dim, dtype=torch.float4_e2m1fn_x2,
+                                swiglu_limit=args.swiglu_limit)
+        self.record: list | None = None
+        self.timing = {"dequant_s": 0.0, "experts": 0}
+
+    def _set_expert(self, packed):
+        w1, s1, w2, s2, w3, s3 = packed
+        for lin, w, s in ((self._ex.w1, w1, s1), (self._ex.w2, w2, s2), (self._ex.w3, w3, s3)):
+            p = nn.Parameter(deq_fp4(w, s), requires_grad=False)
+            p.qkind = "fp4"
+            lin.weight = p
+            lin.scale = None
+        return self._ex
+
+    def forward(self, x: torch.Tensor, image_mask=None) -> torch.Tensor:
+        shape = x.size()
+        x = x.view(-1, self.dim)
+        weights, indices = route(x, self.gate_w, self.gate_b, self.topk, self.route_scale, self.norm_topk_prob,
+                                 self.gate_temp, self.allowed, self.tiebreak, self.gate_gemm)
+        if self.record is not None:
+            ids = indices if self.expert_ids is None else torch.as_tensor(self.expert_ids, device=indices.device)[indices]
+            self.record.append((ids.cpu(), weights.float().cpu()))
+        y = torch.zeros_like(x, dtype=torch.float32)
+        counts = torch.bincount(indices.flatten(), minlength=self.n_experts).tolist()
+        for i in [i for i, c in enumerate(counts) if c]:
+            ex = self._set_expert(self.store.expert(self.layer_id, i))
+            idx, top = torch.where(indices == i)
+            y[idx] += ex(x[idx], weights[idx, top, None])
+            self.timing["experts"] += 1
+        y += self.shared_experts(x)
+        return y.type_as(x).view(shape)
+
+
+# ============================================================================ Engram rows on demand
+
+
+class EngramRowCache:
+    """Engram table rows fetched by HTTP range when a step needs them, held in an LRU.
+
+    A FUNCTIONAL-TESTING WORKAROUND: every decode step that misses pays network latency. Counters:
+    lookups / hits / misses / rows fetched, plus network bytes, requests and seconds (reader category
+    ``engram``) and the time the forward pass actually waited (``stall_s``)."""
+
+    def __init__(self, reader: RangeReader, src: P.Source, layer_ids: Iterable[int], capacity_rows: int = 1 << 20,
+                 workers: int = 128):
+        self.reader, self.capacity = reader, capacity_rows
+        self.meta = {}
+        for L in layer_ids:
+            m = {}
+            for part in ("weight", "scale"):
+                name = f"layers.{L}.engram.embed.{part}"
+                shard = src.weight_map()[name]
+                base, h, _ = src.header(shard)
+                a, _b = h[name]["data_offsets"]
+                m[part] = (shard, base + a, int(h[name]["shape"][1]))
+            self.meta[L] = m
+        self.lru: collections.OrderedDict = collections.OrderedDict()
+        self.pool = cf.ThreadPoolExecutor(4)  # per-layer coordinators
+        self.fetch_pool = cf.ThreadPoolExecutor(workers)  # individual range requests
+        self.pending: dict[int, cf.Future] = {}
+        self.stats = {"lookups": 0, "unique": 0, "hits": 0, "misses": 0, "stall_s": 0.0, "fetch_wall_s": 0.0}
+        self._lock = threading.Lock()
+
+    def _get(self, L: int, part: str, r: int) -> bytes:
+        shard, off, w = self.meta[L][part]
+        return self.reader.get(shard, off + r * w, off + (r + 1) * w, "engram")
+
+    def _fetch(self, L: int, rows: list[int]):
+        """Row and scale of every missing row as independent parallel requests (one round trip when the pool is
+        wide enough)."""
+        t0 = time.time()
+        jobs = [(part, r) for r in rows for part in ("weight", "scale")]
+        got = dict(zip(jobs, self.fetch_pool.map(lambda j: self._get(L, j[0], j[1]), jobs), strict=True))
+        with self._lock:
+            for r in rows:
+                self.lru[(L, r)] = (got[("weight", r)], got[("scale", r)])
+        with self._lock:
+            while len(self.lru) > self.capacity:
+                self.lru.popitem(last=False)
+            self.stats["fetch_wall_s"] += time.time() - t0
+
+    def prefetch(self, L: int, ids: np.ndarray):
+        """Start fetching the rows of ``ids`` not cached (background); counts hits and misses."""
+        uniq = np.unique(ids.reshape(-1)).tolist()
+        with self._lock:
+            miss = [r for r in uniq if (L, r) not in self.lru]
+            self.stats["lookups"] += int(ids.size)
+            self.stats["unique"] += len(uniq)
+            self.stats["misses"] += len(miss)
+            self.stats["hits"] += len(uniq) - len(miss)
+        prev = self.pending.get(L)
+        if prev is not None:
+            prev.result()
+        self.pending[L] = self.pool.submit(self._fetch, L, miss) if miss else None
+
+    def gather(self, L: int, ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        fut = self.pending.pop(L, None)
+        if fut is not None:
+            t0 = time.time()
+            fut.result()
+            self.stats["stall_s"] += time.time() - t0
+        flat = ids.reshape(-1).tolist()
+        with self._lock:
+            missing = [r for r in set(flat) if (L, r) not in self.lru]
+        if missing:  # not prefetched (or evicted): fetch synchronously
+            t0 = time.time()
+            self._fetch(L, sorted(missing))
+            self.stats["stall_s"] += time.time() - t0
+        with self._lock:
+            rows = [self.lru[(L, r)] for r in flat]
+            for r in set(flat):
+                self.lru.move_to_end((L, r))
+        w = torch.frombuffer(bytearray(b"".join(x[0] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
+        s = torch.frombuffer(bytearray(b"".join(x[1] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
+        return w, s
+
+
+class EngramRowsEmbedding(nn.Module):
+    """Stands in for ``ParallelEngramEmbedding`` (inference/model.py:L296-L325, world_size 1): the same
+    FP8 x E8M0 dequantisation, rows from :class:`EngramRowCache`."""
+
+    def __init__(self, cache: EngramRowCache, layer_id: int, device, block: int = 32):
+        super().__init__()
+        self.cache, self.layer_id, self.device, self.block = cache, layer_id, torch.device(device), block
+
+    def forward(self, indices: torch.Tensor) -> torch.Tensor:
+        w, s = self.cache.gather(self.layer_id, indices.cpu())
+        w, s = w.to(self.device), s.to(self.device)
+        values = w.view(torch.float8_e4m3fn).float().unflatten(-1, (-1, self.block)) * e8m0_to_f32(s).unsqueeze(-1)
+        return values.flatten(-2).to(torch.bfloat16).view(*indices.shape, -1)
+
+
+# ============================================================================ the runtime
+
+
+class _Embed(nn.Module):
+    """Token embedding, either resident or row-by-row from the Hub (CPU tests)."""
+
+    def __init__(self, weight: torch.Tensor | None, row_fetch: Callable[[list[int]], torch.Tensor] | None):
+        super().__init__()
+        self.weight, self.row_fetch = weight, row_fetch
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        if self.weight is not None:
+            return F.embedding(ids, self.weight)
+        rows = self.row_fetch(ids.reshape(-1).tolist())
+        return rows.view(*ids.shape, -1)
+
+
+class V41Runtime:
+    """DeepSeek-V4.1 text model with incremental decoding (batch 1 by default).
+
+    ``keep``: a :class:`~edgecoder.flagship.prune_checkpoint.KeepSpec` (physically pruned: weights come from the
+    builder plan, gate rows sliced, experts renumbered) or None (native checkpoint names). ``mask``: optional
+    {layer: bool[384]} for the masked-native arm (keep=None). ``layers``: subset of backbone layer ids to run
+    (reduced-layer verification; every consumer must follow its KV/index source), default all."""
+
+    def __init__(self, ref_dir: str, tokenizer, src: P.Source, reader: RangeReader, *, keep: P.KeepSpec | None = None,
+                 mask: dict[int, torch.Tensor] | None = None, layers: list[int] | None = None, device="cpu",
+                 max_seq_len: int = 4096, max_batch: int = 1, expert_mode: str = "resident",
+                 embed_mode: str = "resident", gate_gemm: str = "blas", tiebreak: str = "stable",
+                 engram_cache: EngramRowCache | None = None, byte_cache: ByteLRU | None = None,
+                 share_spine_with: V41Runtime | None = None, load_workers: int = 32, log=print,
+                 host_cache_bytes: int = 8 << 30):
+        self.M, self.E = load_reference(ref_dir) if "model" not in sys.modules or not hasattr(
+            sys.modules.get("model"), "Block") else (sys.modules["model"], sys.modules["engram"])
+        self.device = torch.device(device)
+        self.src, self.reader, self.log = src, reader, log
+        self.keep, self.mask, self.gate_gemm, self.tiebreak = keep, mask, gate_gemm, tiebreak
+        self.load_workers = load_workers
+        self.bp = None
+        if keep is not None:
+            self.bp = P.plan(src, keep, P.BuildOptions(drop_vision=True), config=src.read_json("config.json"))
+            cfg = P.pruned_configs(self.bp, src)["inference/config.json"]
+        else:
+            with open(os.path.join(ref_dir, "inference", "config.json")) as fh:
+                cfg = json.load(fh)
+        torch.set_default_dtype(BF16)
+        self.args = make_args(self.M, cfg, max_seq_len, max_batch)
+        a = self.args
+        self.layers = list(range(a.n_layers)) if layers is None else sorted(layers)
+        self.layout = self.E.EngramLayout.from_args(a)
+        with torch.device("cpu"):
+            self.hasher = self.E.NgramHashState(a, self.layout, tokenizer)
+        eng_layers = [L for L in self.layers if L in a.engram_layer_ids]
+        self.engram = engram_cache or (EngramRowCache(reader, src, eng_layers) if eng_layers else None)
+        self.byte_cache = byte_cache
+        self.expert_mode = expert_mode
+        if expert_mode == "resident":
+            self.store: ExpertStore = ResidentExpertStore(self.device)
+        elif expert_mode == "host":  # packed experts in host RAM, device LRU of host_cache_bytes
+            self.store = HostExpertStore(self.device, host_cache_bytes)
+        else:
+            self.store = LazyExpertStore(src, self._expert_ranges, byte_cache or ByteLRU(2 << 30))
+        self.blocks: dict[int, nn.Module] = {}
+        self.capture_dspark = False
+        self.main_hidden: torch.Tensor | None = None
+        self.load_stats = {"spine_s": 0.0, "experts_s": 0.0, "spine_bytes_fetched": 0, "expert_bytes_fetched": 0}
+        self._freqs: dict = {}
+        self._share = share_spine_with
+        self._load_global(embed_mode)
+        for L in self.layers:
+            self._load_layer(L)
+
+    # ---------------------------------------------------------------- name resolution and fetching
+    def _ckpt_meta(self, name: str):
+        """(dtype, shape, kind) of a checkpoint tensor in this arm's view (pruned plan or native)."""
+        if self.bp is not None:
+            t = self.bp.tensor(name)
+            return t.dtype, t.shape
+        shard = self.src.weight_map()[name]
+        _, h, _ = self.src.header(shard)
+        return h[name]["dtype"], h[name]["shape"]
+
+    def has(self, name: str) -> bool:
+        if self.bp is not None:
+            return name in self.bp.weight_map()
+        return name in self.src.weight_map()
+
+    def _read(self, name: str) -> torch.Tensor:
+        if self.bp is not None:
+            t = self.bp.tensor(name)
+            raw = P.tensor_bytes(t, self.src)
+            assert len(raw) == t.nbytes, name
+            return to_tensor(raw, t.dtype, t.shape)
+        shard = self.src.weight_map()[name]
+        base, h, _ = self.src.header(shard)
+        a, b = h[name]["data_offsets"]
+        return to_tensor(self.src.read(shard, base + a, base + b), h[name]["dtype"], h[name]["shape"])
+
+    def fetch(self, names: list[str]) -> dict[str, torch.Tensor]:
+        with cf.ThreadPoolExecutor(min(self.load_workers, max(1, len(names)))) as ex:
+            return dict(zip(names, ex.map(self._read, names), strict=True))
+
+    def _expert_names(self, L: int, i: int) -> list[str]:
+        return [f"layers.{L}.ffn.experts.{i}.{w}.{k}" for w in EXPERT_PARTS for k in ("weight", "scale")]
+
+    def _expert_ranges(self, L: int, i: int):
+        out = []
+        for n in self._expert_names(L, i):
+            if self.bp is not None:
+                t = self.bp.tensor(n)
+                assert t.kind == "expert", (n, t.kind)
+                out.append((t.src_shard, t.src_start, t.src_end, t.dtype, t.shape))
+            else:
+                shard = self.src.weight_map()[n]
+                base, h, _ = self.src.header(shard)
+                a, b = h[n]["data_offsets"]
+                out.append((shard, base + a, base + b, h[n]["dtype"], h[n]["shape"]))
+        return out
+
+    # ---------------------------------------------------------------- loading
+    def _load_global(self, embed_mode: str):
+        t0 = time.time()
+        b0 = self.reader.snapshot().get("weights", {}).get("bytes", 0)
+        if self._share is not None:
+            self.embed, self.norm, self.head_w = self._share.embed, self._share.norm, self._share.head_w
+            return
+        d = self.fetch(["norm.weight", "head.weight"])
+        with torch.device("meta"):
+            self.norm = self.M.RMSNorm(self.args.dim, self.args.norm_eps)
+        self.norm.weight = nn.Parameter(d["norm.weight"].to(self.device, BF16), requires_grad=False)
+        self.head_w = d["head.weight"].to(self.device, BF16)
+        del d
+        if embed_mode == "resident":
+            self.embed = _Embed(self._read("embed.weight").to(self.device, BF16), None)
+        else:
+            dt, shape = self._ckpt_meta("embed.weight")
+            shard = self.src.weight_map()["embed.weight"]
+            base, h, _ = self.src.header(shard)
+            off = base + h["embed.weight"]["data_offsets"][0]
+            rb = shape[1] * 2
+            cache: dict[int, torch.Tensor] = {}
+
+            def rows(ids, shard=shard, off=off, rb=rb, cache=cache):
+                for r in set(ids) - set(cache):
+                    cache[r] = to_tensor(self.src.read(shard, off + r * rb, off + (r + 1) * rb), dt, [shape[1]])
+                return torch.stack([cache[r] for r in ids]).to(self.device)
+
+            self.embed = _Embed(None, rows)
+        self.load_stats["spine_s"] += time.time() - t0
+        self.load_stats["spine_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
+
+    def _freqs_cis(self, compressed: bool) -> torch.Tensor:
+        a = self.args
+        if compressed not in self._freqs:
+            osl, theta = (a.original_seq_len, a.compress_rope_theta) if compressed else (0, a.rope_theta)
+            with torch.device("cpu"):
+                f = self.M.precompute_freqs_cis.__wrapped__(a.rope_head_dim, a.max_seq_len, osl, theta, a.rope_factor,
+                                                            a.beta_fast, a.beta_slow)
+            self._freqs[compressed] = f.to(self.device)
+        return self._freqs[compressed]
+
+    def _materialize(self, root: nn.Module, data: dict, prefix: str):
+        M, dev = self.M, self.device
+        for mname, mod in root.named_modules():
+            if ".experts." in mname + "." or "engram.embed" in mname:
+                continue
+            for pname, p in list(mod.named_parameters(recurse=False)):
+                if pname == "scale" and isinstance(mod, M.Linear):
+                    continue  # consumed with its weight
+                full = f"{mname}.{pname}" if mname else pname
+                ckn = prefix + full
+                t = data[ckn].to(dev)
+                if isinstance(mod, M.Linear) and pname == "weight":
+                    kind = None
+                    sc = data.get(ckn[:-len("weight")] + "scale")
+                    if p.dtype == torch.float8_e4m3fn:
+                        t, kind = deq_fp8(t, sc.to(dev)), "fp8"
+                    elif p.dtype == torch.float4_e2m1fn_x2:
+                        t, kind = deq_fp4(t, sc.to(dev)), "fp4"
+                    elif sc is not None:  # wo_a: FP8 stored, bf16 in the model (convert.py dequantises it)
+                        t = deq_fp8(t, sc.to(dev))
+                    newp = nn.Parameter(t.to(BF16 if kind else p.dtype), requires_grad=False)
+                    newp.qkind = kind
+                    mod.weight = newp
+                    if getattr(mod, "scale", None) is not None:
+                        mod.scale = None
+                else:
+                    assert tuple(t.shape) == tuple(p.shape), (ckn, t.shape, p.shape)
+                    setattr(mod, pname, nn.Parameter(t.to(p.dtype), requires_grad=False))
+
+    def _load_layer(self, L: int):
+        M, a, dev = self.M, self.args, self.device
+        t0 = time.time()
+        b0 = self.reader.snapshot().get("weights", {}).get("bytes", 0)
+        with torch.device("meta"):
+            blk = M.Block(L, a, self.layout)
+        blk.ffn.experts = nn.ModuleList()
+        names = [n for n, _ in blk.named_parameters() if "engram.embed." not in n]
+        want = [f"layers.{L}.{n}" for n in names if self.has(f"layers.{L}.{n}")]
+        for c in list(want):
+            if c.endswith(".weight") and self.has(c[:-6] + "scale") and c[:-6] + "scale" not in want:
+                want.append(c[:-6] + "scale")
+        sh = self._share.blocks.get(L) if self._share is not None else None
+        data = self.fetch(want)
+        self._materialize(blk, data, prefix=f"layers.{L}.")
+        del data
+        if sh is not None:  # alias byte-identical spine params to the other arm's (memory); gate is per-arm
+            other = dict(sh.named_parameters())
+            for name, p in list(blk.named_parameters()):
+                q = other.get(name)
+                if q is not None and q.shape == p.shape and q.dtype == p.dtype and torch.equal(q, p):
+                    mod = blk.get_submodule(name.rsplit(".", 1)[0]) if "." in name else blk
+                    setattr(mod, name.rsplit(".", 1)[-1], q)
+        at = blk.attn
+        ratio = at.compress_ratio
+        at.freqs_cis = self._freqs_cis(bool(ratio))
+        at.window_kv_cache = torch.zeros(a.max_batch_size, a.window_size, a.head_dim, device=dev)
+        if at.is_kv_source:
+            at.compress_kv_cache = torch.zeros(a.max_batch_size, a.max_seq_len // ratio, a.head_dim, device=dev)
+            if at.compressor.compress_ratio > 1:
+                shp = (a.max_batch_size, ratio, a.head_dim)
+                at.compressor.kv_state = torch.zeros(shp, dtype=F32, device=dev)
+                at.compressor.score_state = torch.full(shp, -torch.inf, dtype=F32, device=dev)
+        if at.indexer is not None and at.indexer.owns_k:
+            at.indexer.k_cache = torch.zeros(a.max_batch_size, a.max_seq_len // ratio, a.index_head_dim, device=dev)
+        if blk.engram is not None:
+            blk.engram.embed = EngramRowsEmbedding(self.engram, L, dev)
+        n_exp = blk.ffn.gate.weight.shape[0]
+        allowed = None if self.mask is None else self.mask[L].to(dev)
+        kept_ids = list(self.keep.keep[f"layers.{L}"]) if self.keep is not None else None
+        moe = PackedMoE(M, a, L, blk.ffn.gate.weight, blk.ffn.gate.bias, blk.ffn.shared_experts, self.store,
+                        allowed=allowed, tiebreak=self.tiebreak, gate_gemm=self.gate_gemm, expert_ids=kept_ids)
+        blk.ffn = moe
+        left = [n for n, t in list(blk.named_parameters()) + list(blk.named_buffers()) if t.is_meta and "_ex." not in n]
+        assert not left, left
+        self.blocks[L] = blk
+        self.load_stats["spine_s"] += time.time() - t0
+        self.load_stats["spine_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
+        if isinstance(self.store, ResidentExpertStore):
+            self._load_experts(L, n_exp)
+
+    def _load_experts(self, L: int, n: int, reuse: dict[int, tuple] | None = None):
+        """Fetch layer L's kept experts into the resident packed store (parallel range reads). ``reuse``:
+        {local id: packed tensors already on the device} (e.g. a nested smaller keep-set)."""
+        t0 = time.time()
+        b0 = self.reader.snapshot().get("weights", {}).get("bytes", 0)
+        shapes = [(int(s[4][0]), int(np.prod(s[4][1:]))) for s in self._expert_ranges(L, 0)]
+        self.store.allocate(L, n, shapes)
+        reuse = reuse or {}
+
+        def one(i):
+            if i in reuse:
+                return i, list(reuse[i])
+            parts = []
+            for shard, a, b, _dt, shape in self._expert_ranges(L, i):
+                parts.append(torch.frombuffer(bytearray(self.src.read(shard, a, b)), dtype=torch.uint8).view(shape[0], -1))
+            return i, parts
+
+        with cf.ThreadPoolExecutor(self.load_workers) as ex:
+            for i, parts in ex.map(one, range(n)):
+                self.store.put(L, i, parts)
+        self.load_stats["experts_s"] += time.time() - t0
+        self.load_stats["expert_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
+
+    def swap_keep(self, new_keep: P.KeepSpec):
+        """Switch a resident pruned model to another keep-set: re-plan, re-slice the gate, reuse experts that
+        both sets keep (already on the device), fetch the others. The spine is untouched."""
+        assert self.keep is not None and isinstance(self.store, ResidentExpertStore)
+        src = self.src
+        bp = P.plan(src, new_keep, P.BuildOptions(drop_vision=True), config=src.read_json("config.json"))
+        old_keep, self.keep, self.bp = self.keep, new_keep, bp
+        cfg = P.pruned_configs(bp, src)["inference/config.json"]
+        self.args = make_args(self.M, cfg, self.args.max_seq_len, self.args.max_batch_size)
+        for L in self.layers:
+            old_ids = list(old_keep.keep[f"layers.{L}"])
+            new_ids = list(new_keep.keep[f"layers.{L}"])
+            pos = {o: j for j, o in enumerate(old_ids)}
+            reuse = {i: tuple(t[pos[o]].clone() for t in self.store.layers[L]) for i, o in enumerate(new_ids)
+                     if o in pos}
+            self.store.drop_layer(L)
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+            d = self.fetch([f"layers.{L}.ffn.gate.weight", f"layers.{L}.ffn.gate.bias"])
+            moe = self.blocks[L].ffn
+            moe.gate_w = d[f"layers.{L}.ffn.gate.weight"].to(self.device).float()
+            moe.gate_b = d[f"layers.{L}.ffn.gate.bias"].to(self.device).float()
+            moe.n_experts, moe.expert_ids = len(new_ids), new_ids
+            self._load_experts(L, len(new_ids), reuse)
+            del reuse
+
+    # ---------------------------------------------------------------- forward
+    def resident_bytes(self) -> dict:
+        seen, spine = set(), 0
+        for blk in self.blocks.values():
+            for t in list(blk.parameters()) + list(blk.buffers()):
+                if t.is_meta or id(t) in seen:
+                    continue
+                seen.add(id(t))
+                spine += t.numel() * t.element_size()
+        moe_gate = sum(b.ffn.gate_w.numel() * 4 + b.ffn.gate_b.numel() * 4 for b in self.blocks.values())
+        emb = 0 if self.embed.weight is None else self.embed.weight.numel() * 2
+        return {"spine_blocks": spine, "gates_f32": moe_gate, "embed": emb, "head": self.head_w.numel() * 2,
+                "experts_packed": self.store.resident_bytes()}
+
+    def head_logits(self, x: torch.Tensor, chunk: int = 16384) -> torch.Tensor:
+        """ParallelHead (fp32 weight, inference/model.py:L999-L1019) with the bf16 weight upcast per vocab chunk."""
+        xf = x.float()
+        V = self.head_w.shape[0]
+        out = torch.empty(*xf.shape[:-1], V, dtype=F32, device=xf.device)
+        for v0 in range(0, V, chunk):
+            out[..., v0:v0 + chunk] = F.linear(xf, self.head_w[v0:v0 + chunk].float())
+        return out
+
+    @torch.inference_mode()
+    def forward(self, ids: torch.Tensor, start_pos: int, full_logits: bool = False) -> torch.Tensor:
+        """ids: [B, S] (CPU long). start_pos == 0: prefill (resets every cache); else S must be 1 (decode),
+        as in the reference. Returns fp32 logits [B, V] (last position) or [B, S, V]."""
+        M, a = self.M, self.args
+        ids = ids.cpu().long()
+        hashes = self.hasher(ids, start_pos, None)  # [B, S, n_engram_layers, n_cols], CPU
+        if self.engram is not None:
+            for L in self.layers:
+                blk = self.blocks[L]
+                if blk.engram is not None:
+                    self.engram.prefetch(L, hashes[:, :, blk.engram.layer_hash_index, :].numpy())
+        with torch.device(self.device):
+            h = self.embed(ids.to(self.device))
+            h = h.unsqueeze(2).repeat(1, 1, a.hc_mult, 1)
+            pre = M.make_identity_pre_mix(h, a.hc_mult)
+            hid = []
+            blk = None
+            for L in self.layers:
+                blk = self.blocks[L]
+                if blk.engram is not None:
+                    h = blk.engram(h, hashes[:, :, blk.engram.layer_hash_index, :], None)
+                if self.capture_dspark and L in a.dspark_target_layer_ids:
+                    hid.append(h.mean(dim=2))
+                h, pre = blk(h, start_pos, pre, None)
+            h = blk.hc_pre(h, pre)
+            x = self.norm(h)
+            if not full_logits:
+                x = x[:, -1]
+            self.main_hidden = torch.cat(hid, dim=-1) if hid else None
+            return self.head_logits(x)
+
+    def draft(self, *a, **k):
+        """DSpark draft/verify hook. Not implemented: mtp.* weights are not loaded. The reference draft forward is
+        Transformer.forward_spec (inference/model.py:L1277-L1285), fed by ``self.main_hidden`` (target layers
+        37-39, captured when ``capture_dspark`` is set)."""
+        raise NotImplementedError("DSpark draft/verify is not implemented in this runtime")
+
+    def _sync(self):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
+    def generate(self, prompt: list[int], max_new_tokens: int, stop_ids: Iterable[int] = (1,), topk_record: int = 5,
+                 time_limit_s: float | None = None) -> dict:
+        """Greedy generation (batch 1). Records per step the top-k logits, wall time, and the Engram stall /
+        network deltas, so throughput can be split into network, cache and compute."""
+        stop = set(stop_ids)
+        out, steps = [], []
+        t_start = time.time()
+
+        def snap():
+            n = self.reader.snapshot().get("engram", {"bytes": 0, "requests": 0, "seconds": 0.0})
+            e = dict(self.engram.stats) if self.engram is not None else {}
+            x = dict(getattr(self.store, "stats", {}))
+            return n, e, x
+
+        def delta(s0, s1):
+            n0, e0, x0 = s0
+            n1, e1, x1 = s1
+            d = {f"net_{k}": n1.get(k, 0) - n0.get(k, 0) for k in ("bytes", "requests", "seconds")}
+            d.update({f"engram_{k}": e1.get(k, 0) - e0.get(k, 0) for k in e1})
+            d.update({f"expert_{k}": x1.get(k, 0) - x0.get(k, 0) for k in x1})
+            return d
+
+        s0 = snap()
+        self._sync()
+        t0 = time.time()
+        logits = self.forward(torch.tensor([prompt]), 0)
+        self._sync()
+        tp = time.time() - t0
+        prefill = {"tokens": len(prompt), "s": tp, **delta(s0, snap())}
+        pos = len(prompt)
+        while len(out) < max_new_tokens:
+            top = logits[0].topk(topk_record)
+            nxt = int(top.indices[0])
+            rec = {"top_ids": top.indices.tolist(), "top_logits": top.values.tolist()}
+            out.append(nxt)
+            if nxt in stop or pos >= self.args.max_seq_len or (time_limit_s and time.time() - t_start > time_limit_s):
+                rec["final"] = True
+                steps.append(rec)
+                break
+            s0 = snap()
+            t0 = time.time()
+            logits = self.forward(torch.tensor([[nxt]]), pos)
+            self._sync()
+            rec.update(s=time.time() - t0, **delta(s0, snap()))
+            steps.append(rec)
+            pos += 1
+        return {"prompt_len": len(prompt), "tokens": out, "prefill": prefill, "steps": steps,
+                "wall_s": time.time() - t_start}
+
+
+# ============================================================================ memory arithmetic
+
+
+def memory_plan(experts_per_layer: list[int], spine_runtime_bytes: int, *, kv_bytes: int = 0,
+                transient_bytes: int = 0, engram_cache_bytes: int = 0, context_bytes: int = 0) -> dict:
+    """Bytes a fully resident pruned model needs: packed experts (exact: count x 18,800,640 B) + the spine as
+    held at runtime + caches + transients. Inputs other than the expert counts come from the caller."""
+    experts = sum(experts_per_layer) * EXPERT_BYTES
+    total = experts + spine_runtime_bytes + kv_bytes + transient_bytes + engram_cache_bytes + context_bytes
+    return {"experts_packed": experts, "spine": spine_runtime_bytes, "kv": kv_bytes, "transient": transient_bytes,
+            "engram_cache": engram_cache_bytes, "context": context_bytes, "total": total,
+            "total_gib": total / 2**30}
+
+
+def kv_cache_bytes(args, max_seq_len: int, batch: int = 1, elem: int = 2) -> int:
+    """Bytes of the reference caches as allocated here (bf16, not the packed FP8/FP4 record): window ring per
+    layer, compressed KV and index keys at KV-source layers, compressor tails, Engram hash ids."""
+    n = 0
+    for L in range(args.n_layers):
+        n += batch * args.window_size * args.head_dim * elem
+        r = args.compress_ratios[L]
+        if L in args.kv_source_layers and r:
+            n += batch * (max_seq_len // r) * (args.head_dim + args.index_head_dim) * elem
+            if r > 1:
+                n += 2 * batch * r * args.head_dim * 4
+    n += batch * max_seq_len * 8
+    return n
