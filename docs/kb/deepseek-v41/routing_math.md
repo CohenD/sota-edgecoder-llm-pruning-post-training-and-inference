@@ -204,3 +204,30 @@ out = y.bf16()                                                              # mo
    unless a different scale is intended.
 9. **Image tokens use `bias_vl`.** Any expert pruned on text statistics must also be removed from
    `bias_vl`, or excluded from selection, when images are present.
+
+## 7. Physical pruning: which tensors are expert-indexed (added in KB 1.3.0)
+
+Verified by a script over the headers of all 48 shards (`tensors.json`):
+- **Per-expert tensors.** Exactly 6 per routed expert: `ffn.experts.E.w{1,2,3}.weight` (I8 packed
+  FP4) and `ffn.experts.E.w{1,2,3}.scale` (F8_E8M0).
+  - Backbone: 15,360 experts × 6.
+  - DSpark: 384 experts (3 × 128) × 6.
+  - No other tensor name contains `experts.` apart from `shared_experts`.
+- **Expert-indexed non-expert tensors.** Only `ffn.gate.weight` (BF16 [384, 5120]),
+  `ffn.gate.bias` (F32 [384]) and `ffn.gate.bias_vl` (F32 [384]) in each backbone layer. The DSpark
+  stages have the same three with dimension 128.
+  - The only other tensor with a 128-sized dimension under `mtp.*` is `attn.wo_a.scale`
+    [256, 128], which is attention, not expert-indexed.
+- **Expert count in the configs.** The reference has one count for all backbone layers:
+  - `ModelArgs.n_routed_experts` (`inference/model.py:L63`)
+  - `get_moe_config` (`inference/model.py:L142-L149`)
+  - used by `Gate` (`inference/model.py:L800-L809`) and `MoE` (`inference/model.py:L862-L885`)
+
+  `inference/convert.py` infers the count as the maximum expert index + 1, separately for the
+  backbone and for `mtp.*` (`inference/convert.py:L67-L77`).
+  - **INFERRED:** a checkpoint with a different expert count per layer needs a per-layer count in
+    the config, plus a matching `get_moe_config` change, or padding to a uniform count.
+- **Accumulation order.** `MoE.forward` adds expert outputs into an fp32 buffer in ascending expert
+  id (`inference/model.py:L896-L902`).
+  - **INFERRED:** renumbering kept experts in ascending original-id order keeps that order, which
+    a bit-identical pruned-vs-masked comparison needs.

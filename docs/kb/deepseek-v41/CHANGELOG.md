@@ -1,5 +1,16 @@
 # Changelog: DeepSeek-V4.1 KB
 
+## 1.3.0 (2026-12-20)
+- `routing_math.md` §7 (new): the complete set of expert-indexed tensors, from a header scan of all
+  48 shards at `1589ebaa`:
+  - 6 tensors per routed expert
+  - `gate.weight`, `gate.bias` and `gate.bias_vl` as the only other expert-indexed tensors
+  - the single `n_routed_experts` in the reference config path (`inference/model.py:L63`,
+    `L142-L149`, `L800-L809`, `L862-L885`; `inference/convert.py:L67-L77`)
+  - the ascending-id fp32 accumulation order (`inference/model.py:L896-L902`)
+
+  Used by `src/edgecoder/flagship/prune_checkpoint.py` (`docs/methods/v41_expert_pruning_build.md`).
+
 ## 1.2.0 (2026-12-17)
 Checkpoint revision unchanged (`1589ebaad349c28fa53ee02584ff0b48c1728522`); `config.json` and
 `inference/*.py` re-fetched at the pinned revision (no change needed to any code citation).

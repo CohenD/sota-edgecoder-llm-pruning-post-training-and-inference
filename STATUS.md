@@ -3,6 +3,20 @@
 _Last updated: 2026-12-18 (session 1, day 3). Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
 
+## Added 2026-12-21
+- **Expert-pruning checkpoint builder** for DeepSeek-V4.1-Flash-1214:
+  - Code: `src/edgecoder/flagship/prune_checkpoint.py`, CLI `scripts/prune_v41.py`, tests in
+    `tests/test_prune_checkpoint.py` (offline). Commands and methodology:
+    `docs/methods/v41_expert_pruning_build.md`.
+  - Streams one shard at a time from Hub byte ranges. Writes are atomic and resumable, with
+    sha256 done-markers.
+  - Emits a expert-subset fingerprint, per-tensor sha256 manifest, index and configs.
+  - Supports uniform or non-uniform retention (per-layer count or padding) and an optional
+    full-router sidecar.
+  - Refuses hash or group routing.
+- DeepSeek-V4.1 KB 1.3.0: complete list of expert-indexed tensors (`routing_math.md` §7).
+- Equivalence and size results are private until the owner reviews them.
+
 ## Added 2026-12-18
 - **Data v2.1:** repository split keyed on the repository name, so a renamed or forked repository
   cannot land on both sides. Post-cutoff evaluation repositories are pinned to the evaluation side.
@@ -100,11 +114,11 @@ privately (see CLAUDE.md)._
 - Offline analysis of E002 + union data (0 CU).
 
 ## Research experiments (CPU proxy, 0 CU; results kept private)
-- **E001:** active-expert elasticity, adaptive budgets, routing locality, domain keep-sets
+- **E001:** active-expert elasticity, adaptive budgets, routing locality, domain expert subsets
   (`experiments/E001-topk-elasticity/`).
 - **E001b:** adaptive policies under drop semantics (done: `runs/E001b/20261216T153131`).
-- **E003:** keep-set criterion comparison (done, private protocol: `runs/E003/20261216T163215`).
-- **E001c:** keep-sets that protect attention-sink experts (done: `runs/E001c/20261216T113503`).
+- **E003:** expert-subset criterion comparison (done, private protocol: `runs/E003/20261216T163215`).
+- **E001c:** expert subsets that protect attention-sink experts (done: `runs/E001c/20261216T113503`).
 - **E002:** teacher-forced MTP draft acceptance under expert reduction and pruning
   (`experiments/E002-mtp-acceptance/`). The MTP head loads from the checkpoint
   (`src/edgecoder/runtime/mtp.py`).
