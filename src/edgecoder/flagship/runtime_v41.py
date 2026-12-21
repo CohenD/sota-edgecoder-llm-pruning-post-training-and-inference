@@ -398,7 +398,7 @@ def load_reference(ref_dir: str):
 def make_args(M, cfg: dict, max_seq_len: int, max_batch: int):
     """ModelArgs from an (optionally pruned) inference config. A per-layer expert-count list
     (``n_routed_experts_per_layer``) is honoured through a get_moe_config override (the 3-line change a
-    non-uniform keep-set needs in the reference, inference/model.py:L142-L149)."""
+    non-uniform expert-subset needs in the reference, inference/model.py:L142-L149)."""
     cfg = dict(cfg)
     per = cfg.pop("n_routed_experts_per_layer", None)
     cfg.update(max_batch_size=max_batch, max_seq_len=max_seq_len, vision_n_layers=0)
@@ -973,7 +973,7 @@ class V41Runtime:
 
     def _load_experts(self, L: int, n: int, reuse: dict[int, tuple] | None = None):
         """Fetch layer L's kept experts into the resident packed store (parallel range reads). ``reuse``:
-        {local id: packed tensors already on the device} (e.g. a nested smaller keep-set)."""
+        {local id: packed tensors already on the device} (e.g. a nested smaller expert-subset)."""
         t0 = time.time()
         b0 = self.reader.snapshot().get("weights", {}).get("bytes", 0)
         shapes = [(int(s[4][0]), int(np.prod(s[4][1:]))) for s in self._expert_ranges(L, 0)]
@@ -995,7 +995,7 @@ class V41Runtime:
         self.load_stats["expert_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
 
     def swap_keep(self, new_keep: P.KeepSpec):
-        """Switch a resident pruned model to another keep-set: re-plan, re-slice the gate, reuse experts that
+        """Switch a resident pruned model to another expert-subset: re-plan, re-slice the gate, reuse experts that
         both sets keep (already on the device), fetch the others. The spine is untouched."""
         assert self.keep is not None and isinstance(self.store, ResidentExpertStore)
         src = self.src
