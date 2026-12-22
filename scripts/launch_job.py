@@ -29,6 +29,7 @@ def main() -> int:
     ap.add_argument("--config", help="YAML config, passed inline to the job as JSON")
     ap.add_argument("--auth", choices=["adc"], help="colab: use Application Default Credentials")
     ap.add_argument("--artifact", action="append", default=[], help="remote path to download before teardown")
+    ap.add_argument("--high-mem", action="store_true", help="colab: request a high-RAM VM")
     ap.add_argument("--go", action="store_true", help="actually launch (default: dry run)")
     ap.add_argument("job_args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
@@ -38,7 +39,7 @@ def main() -> int:
     kw = {"auth": a.auth} if a.provider == "colab" else {}
     provider = PROVIDERS[a.provider](**kw)
     job = JobSpec(a.name, Path(a.script), accelerator=a.accelerator, max_hours=a.max_hours, args=args,
-                  artifacts=a.artifact)
+                  artifacts=a.artifact, high_mem=a.high_mem)
     res = provider.launch(job, dry_run=not a.go)
     if a.go:
         print(json.dumps({"job_id": res.job_id, "returncode": res.returncode, "hours": res.wall_hours,
