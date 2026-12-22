@@ -37,6 +37,7 @@ import http.client
 import importlib.util
 import json
 import os
+import random
 import ssl
 import sys
 import threading
@@ -98,6 +99,9 @@ class _Conn:
         raise OSError(f"request failed after retries: {self.host}{path[:80]}: {err}")
 
 
+_RETRY_STATUS = (429, 502, 503, 504)
+
+
 class RangeReader:
     """Byte-range reads of a pinned Hub revision over persistent per-thread connections.
 
@@ -116,6 +120,7 @@ class RangeReader:
         self._signed: dict[str, tuple[str, str, float]] = {}
         self._lock = threading.Lock()
         self.stats: dict[str, dict] = collections.defaultdict(lambda: {"bytes": 0, "requests": 0, "seconds": 0.0})
+        self.max_backoffs, self.backoff_base, self.backoff_cap = 8, 2.0, 60.0  # waits land in stats['backoff']
 
     def _conn(self, host: str) -> _Conn:
         d = getattr(self._tl, "conns", None)
@@ -131,7 +136,11 @@ class RangeReader:
             if s and not force and time.time() - s[2] < 1800:
                 return s[0], s[1]
         path = f"/{self.repo}/resolve/{self.rev}/{urllib.parse.quote(fname)}"
-        st, hd, _ = self._conn(self.host).request(path, {"User-Agent": self.ua, "Range": "bytes=0-0"})
+        for attempt in range(self.max_backoffs + 1):
+            st, hd, _ = self._conn(self.host).request(path, {"User-Agent": self.ua, "Range": "bytes=0-0"})
+            if st not in _RETRY_STATUS or attempt == self.max_backoffs:
+                break
+            self._backoff(attempt, hd)
         if st in (301, 302, 303, 307, 308):
             u = urllib.parse.urlparse(urllib.parse.urljoin(f"https://{self.host}{path}", hd["location"]))
             host, p = u.netloc, u.path + ("?" + u.query if u.query else "")
@@ -143,15 +152,32 @@ class RangeReader:
             self._signed[fname] = (host, p, time.time())
         return host, p
 
+    def _backoff(self, attempt: int, headers: dict) -> None:
+        """Sleep before retrying a 429/5xx: Retry-After when the server gives seconds, else exponential with jitter."""
+        ra = headers.get("retry-after", "")
+        wait = float(ra) if ra.strip().isdigit() else self.backoff_base * 2 ** attempt * (0.5 + random.random())
+        wait = min(wait, self.backoff_cap)
+        with self._lock:
+            b = self.stats["backoff"]
+            b["requests"] += 1
+            b["seconds"] += wait
+        time.sleep(wait)
+
     def get(self, fname: str, start: int, end: int, cat: str = "weights") -> bytes:
         """Bytes [start, end) of a repo file."""
         if end <= start:
             return b""
         t0 = time.time()
-        st = None
-        for attempt in range(4):
-            host, p = self._resolve(fname, force=attempt > 0)
-            st, _, body = self._conn(host).request(p, {"User-Agent": self.ua, "Range": f"bytes={start}-{end - 1}"})
+        st, force, backoffs = None, False, 0
+        for _ in range(4 + self.max_backoffs):
+            host, p = self._resolve(fname, force=force)
+            st, hd, body = self._conn(host).request(p, {"User-Agent": self.ua, "Range": f"bytes={start}-{end - 1}"})
+            if st in _RETRY_STATUS and backoffs < self.max_backoffs:  # rate limit / overload: wait, keep the link
+                self._backoff(backoffs, hd)
+                backoffs += 1
+                force = False
+                continue
+            force = True  # anything else (expired signed link, short body, ...): re-resolve once more
             if st == 206 and len(body) == end - start:
                 with self._lock:
                     s = self.stats[cat]

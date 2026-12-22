@@ -282,3 +282,43 @@ def test_host_expert_store_lru_and_equality():
     assert st.stats["hits"] == 1
     st.drop_layer(0)
     assert not st.cache
+
+
+def test_range_reader_backs_off_on_429_without_reresolving(monkeypatch):
+    rr = R.RangeReader()
+    rr.backoff_base = 0.0
+    calls = {"resolve": 0, "get": 0}
+
+    def fake_resolve(fname, force=False):
+        calls["resolve"] += int(force)
+        return "cdn.example", "/f"
+
+    replies = [(429, {"retry-after": "0"}, b""), (503, {}, b""), (206, {}, b"abcd")]
+
+    class FakeConn:
+        def request(self, path, headers):
+            calls["get"] += 1
+            return replies.pop(0)
+
+    monkeypatch.setattr(rr, "_resolve", fake_resolve)
+    monkeypatch.setattr(rr, "_conn", lambda host: FakeConn())
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    assert rr.get("x.safetensors", 0, 4) == b"abcd"
+    assert calls == {"resolve": 0, "get": 3}  # waited and kept the signed link; no forced re-resolve
+    snap = rr.snapshot()
+    assert snap["backoff"]["requests"] == 2 and snap["weights"]["bytes"] == 4
+
+
+def test_range_reader_gives_up_after_bounded_backoffs(monkeypatch):
+    rr = R.RangeReader()
+    rr.backoff_base, rr.max_backoffs = 0.0, 3
+
+    class FakeConn:
+        def request(self, path, headers):
+            return 429, {}, b""
+
+    monkeypatch.setattr(rr, "_resolve", lambda fname, force=False: ("cdn.example", "/f"))
+    monkeypatch.setattr(rr, "_conn", lambda host: FakeConn())
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    with pytest.raises(OSError, match="HTTP 429"):
+        rr.get("x.safetensors", 0, 4)
