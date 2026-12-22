@@ -519,3 +519,79 @@ def test_dspark_acceptance_cycles():
     assert a["tokens_per_iteration"] == (2 + 5) / 2 + 1
     assert a["main_forwards_spec"] == 2 and a["main_forwards_plain"] == 8
     assert a["slot_reached"][0] == 8 and a["slot_accepted"][0] == 4 and a["slot_accepted"][4] == 3
+
+
+# ------------------------------------------------------------------ disk expert tier: batched reads
+_DISK_SHAPES = [(4, 1024), (4, 64), (8, 512), (8, 32), (4, 1024), (4, 64)]  # 4096-B parts (O_DIRECT) + small ones
+
+
+def _disk_pair(tmp_path, policy, direct, stage_slots, n=24, layers=(0, 1, 2)):
+    g = torch.Generator().manual_seed(1)
+    seq = R.DiskExpertStore("cpu", 0, str(tmp_path / "seq"), policy=policy, io_workers=0)
+    stride = sum(-(-a * b // 4096) * 4096 for a, b in _DISK_SHAPES)
+    bat = R.DiskExpertStore("cpu", 0, str(tmp_path / "bat"), policy=policy, io_workers=4, direct=direct,
+                            stage_bytes=stage_slots * stride)
+    for L in layers:
+        for st in (seq, bat):
+            st.allocate(L, n, _DISK_SHAPES)
+        for i in range(n):
+            parts = [torch.randint(0, 256, s, dtype=torch.uint8, generator=g) for s in _DISK_SHAPES]
+            seq.put(L, i, parts)
+            bat.put(L, i, parts)
+    return seq, bat
+
+
+@pytest.mark.parametrize("policy", ["lru", "static"])
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("stage_slots", [1, 5, 64])
+def test_disk_store_batched_reads_equal_sequential(tmp_path, policy, direct, stage_slots):
+    """Same bytes, same device-cache state machine (hits, misses, policy, eviction order), call for call, with
+    prefetches in between and staging from 1 slot (every read evicts) to more than a layer."""
+    seq, bat = _disk_pair(tmp_path, policy, direct, stage_slots)
+    rng = np.random.default_rng(0)
+    try:
+        for step in range(30):
+            L = step % 3
+            ids = sorted(rng.choice(24, size=int(rng.integers(1, 12)), replace=False).tolist())
+            if step % 4 == 0:
+                bat.prefetch(L, ids)  # what PackedMoE does with the layer's routed set
+            a, b = R._experts_stacked(seq, L, ids), R._experts_stacked(bat, L, ids)
+            assert all(torch.equal(x, y) for x, y in zip(a, b, strict=True)), (step, L, ids)
+            assert list(seq.cache) == list(bat.cache)
+            for k in ("hits", "misses", "h2d_bytes"):
+                assert seq.stats[k] == bat.stats[k], (k, step)
+        for key, tup in seq.cache.items():
+            assert all(torch.equal(x, y) for x, y in zip(tup, bat.cache[key], strict=True))
+        assert 0 < bat.stats["disk_reads"] <= bat.stats["misses"]
+        assert bat.stats["disk_bytes"] == bat.stats["disk_reads"] * sum(a * b for a, b in _DISK_SHAPES)
+        assert bat.stage_bytes_allocated() <= max(1, stage_slots) * sum(-(-a * b // 4096) * 4096
+                                                                        for a, b in _DISK_SHAPES)
+        if direct:
+            assert bat.stats["direct_reads"] > 0  # the 4096-B parts; the 256-B ones go through the page cache
+        else:
+            assert bat.stats["direct_reads"] == 0
+    finally:
+        bat.close()
+
+
+def test_disk_store_staging_reuse_and_invalidation(tmp_path):
+    """Repeated misses of one layer (static cache full, as in a chunked prefill) are served from staging without a
+    second read; re-allocating a layer (swap of the expert subset) drops its staged bytes."""
+    seq, bat = _disk_pair(tmp_path, "static", True, 64, layers=(0,))
+    try:
+        ids = list(range(12, 24))  # cap 8 is filled by the first 8 misses; the rest miss every time
+        R._experts_stacked(bat, 0, ids)
+        reads = bat.stats["disk_reads"]
+        for _ in range(3):
+            out = R._experts_stacked(bat, 0, ids)
+        assert bat.stats["disk_reads"] == reads and bat.stats["stage_hits"] == 3 * 4
+        assert all(torch.equal(x, y) for x, y in zip(out, R._experts_stacked(seq, 0, ids), strict=True))
+        bat.drop_layer(0)
+        bat.allocate(0, 24, _DISK_SHAPES)
+        new = [torch.full(s, 7, dtype=torch.uint8) for s in _DISK_SHAPES]
+        for i in range(24):
+            bat.put(0, i, new)
+        out = R._experts_stacked(bat, 0, ids)
+        assert all(torch.equal(x, torch.full_like(x, 7)) for x in out)
+    finally:
+        bat.close()

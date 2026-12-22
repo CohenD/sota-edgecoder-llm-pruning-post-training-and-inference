@@ -33,6 +33,7 @@ from __future__ import annotations
 import collections
 import concurrent.futures as cf
 import contextlib
+import errno
 import http.client
 import importlib.util
 import json
@@ -747,11 +748,13 @@ class ExpertStore:
 
 
 def _experts_stacked(store: ExpertStore, L: int, ids: list[int]) -> list[torch.Tensor]:
-    """The six packed parts of several experts stacked [g, ...] (index_select for a resident store)."""
+    """The six packed parts of several experts stacked [g, ...] (index_select for a resident store; a store with
+    a batched ``experts(L, ids)`` gets all ids in one call)."""
     if type(store) is ResidentExpertStore:
         it = torch.tensor(ids, device=store.device)
         return [t.index_select(0, it) for t in store.layers[L]]
-    per = [store.expert(L, i) for i in ids]
+    batched = getattr(store, "experts", None)
+    per = batched(L, ids) if batched is not None else [store.expert(L, i) for i in ids]
     return [torch.stack([p[k] for p in per]) for k in range(6)]
 
 
@@ -839,21 +842,107 @@ def _majflt() -> int:
         return 0
 
 
-class DiskExpertStore(HostExpertStore):
-    """Packed experts in per-layer files on local disk, memory-mapped: the OS page cache is the host-RAM tier and
-    whatever does not fit is read from disk on use. Device cache as in :class:`HostExpertStore`. Extra counter:
-    ``majflt`` (major page faults of this process, i.e. disk reads, absolute)."""
+_IO_ALIGN = 4096  # O_DIRECT alignment of buffer address, file offset and length (page / ext4 block)
+_STAGE_CHUNK = 1 << 30  # pinned staging is allocated in pieces of at most this size (no power-of-2 round-up waste)
 
-    def __init__(self, device, cache_bytes: int, root: str, policy: str = "lru"):
+
+def _aligned_host(nbytes: int, pin: bool) -> tuple[torch.Tensor, bool]:
+    """A uint8 host buffer of ``nbytes`` whose data pointer is ``_IO_ALIGN``-aligned; pinned when ``pin`` and
+    possible. Returns (buffer, pinned)."""
+    want = nbytes + _IO_ALIGN
+    buf = None
+    if pin:  # host memory always: this runs inside forward()'s device context
+        try:
+            buf = torch.empty(want, dtype=torch.uint8, device="cpu", pin_memory=True)
+        except RuntimeError:
+            pin = False
+    if buf is None:
+        buf = torch.empty(want, dtype=torch.uint8, device="cpu")
+    off = (-buf.data_ptr()) % _IO_ALIGN
+    return buf[off:off + nbytes], pin
+
+
+def _pread_full(fd: int, mv: memoryview, off: int):
+    """Read len(mv) bytes at file offset ``off`` into ``mv`` (no intermediate copy where os.preadv exists)."""
+    done, n = 0, len(mv)
+    while done < n:
+        if hasattr(os, "preadv"):
+            got = os.preadv(fd, [mv[done:]], off + done)
+        else:
+            b = os.pread(fd, n - done, off + done)
+            got = len(b)
+            mv[done:done + got] = b
+        if got <= 0:
+            raise EOFError(f"short read at offset {off + done} of fd {fd}")
+        done += got
+
+
+class _StageSlot:
+    """One expert's worth of host staging: six part views, the pending read and the last device copy's event."""
+    __slots__ = ("event", "future", "used", "views")
+
+    def __init__(self, views):
+        self.views, self.future, self.event, self.used = views, None, None, False
+
+    def settle(self):
+        """Wait until nothing reads into or copies out of this slot any more."""
+        if self.future is not None:
+            with contextlib.suppress(Exception):
+                self.future.result()
+            self.future = None
+        if self.event is not None:
+            self.event.synchronize()
+            self.event = None
+
+
+class DiskExpertStore(HostExpertStore):
+    """Packed experts in per-layer files on local disk (one file per expert part, written through a memory map at
+    load time). Device cache as in :class:`HostExpertStore`.
+
+    Device-cache misses are served in one of two ways:
+    * ``io_workers == 0``: the original path. ``t[i].to(device)`` on the memory map: the copy page-faults the
+      expert in from disk, single-threaded and synchronous, staged through pageable memory.
+    * ``io_workers > 0`` (default on a GPU): batched. When a layer's routing is known, :meth:`prefetch` starts reading every
+      expert it will miss, concurrently (``io_workers`` threads, ``os.preadv`` on the part files, ``O_DIRECT`` if
+      ``direct`` allows and the ranges are aligned), into pinned host staging slots. Each miss then waits only for
+      its own read and is copied to the device asynchronously from pinned memory. A layer's staged experts stay
+      in the slots until other layers need them, so the token chunks of a long prefill read each expert from disk
+      once and only repeat the pinned host-to-device copy. The staging holds at most ``stage_bytes``; it grows
+      only when a single layer needs more slots.
+    Both paths move the same bytes, so outputs are identical; the device-cache state machine (hits, misses, the
+    lru/static policy, eviction order) is the same call for call. ``io_workers=None`` picks 16 on a GPU and 0 on a
+    CPU device, where the memory map is zero-copy and the batched path would add two host copies per expert.
+
+    Counters: ``hits``, ``misses``, ``h2d_bytes`` (device-cache misses and the bytes copied for them), ``h2d_s``
+    (seconds spent serving misses, read waits included), ``majflt`` (major page faults of this process, absolute)
+    and, batched path only: ``disk_reads`` / ``disk_bytes`` (experts read from disk), ``disk_read_s`` (summed
+    per-read seconds across threads), ``disk_wait_s`` (seconds the forward pass waited for reads),
+    ``stage_hits`` (misses served from staging without a read), ``direct_reads`` (reads done with O_DIRECT)."""
+
+    def __init__(self, device, cache_bytes: int, root: str, policy: str = "lru", io_workers: int | None = None,
+                 direct: bool | str = "auto", stage_bytes: int = 3 << 30):
         super().__init__(device, cache_bytes, pin=False, policy=policy)
         self.root = root
         os.makedirs(root, exist_ok=True)
         self.files: dict[int, list] = {}
         self._gen = 0
-        self.stats["majflt"] = _majflt()
+        self.io_workers = (0 if self.dev.type == "cpu" else 16) if io_workers is None else io_workers
+        self.direct = bool(direct) and hasattr(os, "O_DIRECT")  # "auto" == True: falls back per read if refused
+        self.stage_bytes = stage_bytes
+        self._pool: cf.ThreadPoolExecutor | None = None
+        self._fds: dict[str, tuple[int, int]] = {}  # path -> (buffered fd, O_DIRECT fd or -1)
+        self._stage: collections.OrderedDict = collections.OrderedDict()  # (L, i) -> _StageSlot, LRU order
+        self._free: list[_StageSlot] = []
+        self._n_slots = 0
+        self._pin_stage = self.dev.type == "cuda"
+        self._slot_parts: list[tuple[int, tuple[int, int]]] | None = None  # (aligned bytes, shape) per part
+        self._stats_lock = threading.Lock()
+        self.stats.update({"majflt": _majflt(), "disk_reads": 0, "disk_bytes": 0, "disk_read_s": 0.0,
+                           "disk_wait_s": 0.0, "stage_hits": 0, "direct_reads": 0})
 
     def allocate(self, L, n, shapes):
         self._gen += 1
+        self._unstage(L)
         parts, files = [], []
         for k, s in enumerate(shapes):
             path = os.path.join(self.root, f"L{L:02d}_p{k}_g{self._gen}.bin")
@@ -865,14 +954,217 @@ class DiskExpertStore(HostExpertStore):
 
     def drop_layer(self, L):
         super().drop_layer(L)
+        self._unstage(L)
         for path, _mm in self.files.pop(L, []):
+            self._close_fd(path)
             with contextlib.suppress(OSError):
                 os.remove(path)
 
+    def close(self):
+        for slot in list(self._stage.values()):
+            slot.settle()
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        for path in list(self._fds):
+            self._close_fd(path)
+
     def expert(self, L, i):
+        if self.io_workers > 0:
+            return self.experts(L, [i])[0]
         out = super().expert(L, i)
         self.stats["majflt"] = _majflt()
         return out
+
+    # ------------------------------------------------------------ batched path
+    def experts(self, L: int, ids: list[int]) -> list[tuple[torch.Tensor, ...]]:
+        """``[self.expert(L, i) for i in ids]`` with the misses read concurrently (ids distinct)."""
+        if self.io_workers <= 0:
+            return [self.expert(L, i) for i in ids]
+        out: list = [None] * len(ids)
+        miss = []
+        for j, i in enumerate(ids):  # HostExpertStore.expert's cache transitions, in the same order
+            key = (L, i)
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                self.stats["hits"] += 1
+                out[j] = self.cache[key]
+                continue
+            miss.append(j)
+            self.stats["misses"] += 1
+            self.stats["h2d_bytes"] += EXPERT_BYTES
+            if self.policy == "lru" or len(self.cache) < self.cap:
+                self.cache[key] = None  # filled below
+            while len(self.cache) > self.cap:
+                self.cache.popitem(last=False)
+        if miss:
+            t0 = time.time()
+            try:
+                self.prefetch(L, [ids[j] for j in miss], _skip_cached=False)
+                for j in miss:
+                    key = (L, ids[j])
+                    out[j] = self._from_stage(L, ids[j])
+                    if key in self.cache:
+                        self.cache[key] = out[j]
+            except BaseException:
+                for key in [k for k, v in self.cache.items() if v is None]:
+                    del self.cache[key]
+                raise
+            self.stats["h2d_s"] += time.time() - t0
+        self.stats["majflt"] = _majflt()
+        return out
+
+    def prefetch(self, L: int, ids: Iterable[int], _skip_cached: bool = True):
+        """Start reading experts of layer L that are neither on the device nor staged (no-op on the original
+        path). Never evicts staged experts of layer L, so it stops early when the staging is full of them."""
+        if self.io_workers <= 0 or L not in self.files:
+            return
+        for i in ids:
+            key = (L, i)
+            if key in self._stage or (_skip_cached and key in self.cache):
+                continue
+            slot = self._take_slot(L, evict_same_layer=False)
+            if slot is None:
+                return
+            self._submit(slot, L, i)
+
+    def _from_stage(self, L: int, i: int) -> tuple[torch.Tensor, ...]:
+        key = (L, i)
+        slot = self._stage.get(key)
+        if slot is None:
+            slot = self._take_slot(L, evict_same_layer=True)
+            self._submit(slot, L, i)
+        elif slot.used:
+            self.stats["stage_hits"] += 1
+        self._stage.move_to_end(key)
+        if slot.future is not None:
+            t0 = time.time()
+            try:
+                slot.future.result()
+            except BaseException:
+                del self._stage[key]
+                slot.future = None
+                self._free.append(slot)
+                raise
+            finally:
+                self.stats["disk_wait_s"] += time.time() - t0
+            slot.future = None
+        slot.used = True
+        if self.dev.type == "cpu":  # .to() would alias the slot, which a later read overwrites
+            return tuple(v.clone() for v in slot.views)
+        out = tuple(v.to(self.dev, non_blocking=self._pin_stage) for v in slot.views)
+        if self.dev.type == "cuda":  # the slot is reused only after these copies are done (_StageSlot.settle)
+            slot.event = torch.cuda.Event()
+            slot.event.record()
+        return out
+
+    def _submit(self, slot: _StageSlot, L: int, i: int):
+        jobs = []
+        for k, (path, _mm) in enumerate(self.files[L]):
+            part = self.layers[L][k]
+            assert tuple(slot.views[k].shape) == tuple(part.shape[1:]), (slot.views[k].shape, part.shape)
+            nb = slot.views[k].numel()
+            jobs.append((self._fd(path), i * nb, nb, slot.views[k].view(-1)))
+        slot.used = False
+        self._stage[(L, i)] = slot
+        if self._pool is None:
+            self._pool = cf.ThreadPoolExecutor(self.io_workers, thread_name_prefix="expert-io")
+        slot.future = self._pool.submit(self._read, jobs)
+        self.stats["disk_reads"] += 1
+        self.stats["disk_bytes"] += sum(j[2] for j in jobs)
+
+    def _read(self, jobs):
+        t0, n_direct = time.time(), 0
+        for (fd_b, fd_d), off, nb, dst in jobs:
+            mv = memoryview(dst.numpy())
+            use_d = (self.direct and fd_d >= 0 and off % _IO_ALIGN == 0 and nb % _IO_ALIGN == 0
+                     and dst.data_ptr() % _IO_ALIGN == 0)
+            if use_d:
+                try:
+                    _pread_full(fd_d, mv, off)
+                    n_direct += 1
+                    continue
+                except OSError as e:  # this file system refuses O_DIRECT reads: use the page cache from now on
+                    if e.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
+                        raise
+                    self.direct = False
+            _pread_full(fd_b, mv, off)
+        with self._stats_lock:
+            self.stats["disk_read_s"] += time.time() - t0
+            self.stats["direct_reads"] += n_direct
+
+    def _fd(self, path: str) -> tuple[int, int]:
+        fds = self._fds.get(path)
+        if fds is None:
+            fd_d = -1
+            if self.direct:
+                # write back what the load wrote through the map before reading around the page cache (the
+                # kernel also does this for direct reads; done once per file)
+                mm = next((m for fs in self.files.values() for p, m in fs if p == path), None)
+                if mm is not None:
+                    mm.flush()
+                try:
+                    fd_d = os.open(path, os.O_RDONLY | os.O_DIRECT)
+                except OSError:
+                    fd_d = -1
+            fds = (os.open(path, os.O_RDONLY), fd_d)
+            self._fds[path] = fds
+        return fds
+
+    def _close_fd(self, path: str):
+        for fd in self._fds.pop(path, (-1, -1)):
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+    def _unstage(self, L: int):
+        for key in [k for k in self._stage if k[0] == L]:
+            slot = self._stage.pop(key)
+            slot.settle()
+            self._free.append(slot)
+
+    def _take_slot(self, L: int, evict_same_layer: bool) -> _StageSlot | None:
+        """A free staging slot: a never-used one, else the least recently used slot of another layer, else a new
+        allocation (while under ``stage_bytes``), else (if allowed) the least recently used slot of layer L,
+        preferring slots already consumed."""
+        if not self._free:
+            victim = next((k for k in self._stage if k[0] != L), None)
+            if victim is None and not self._grow():
+                if not evict_same_layer:
+                    return None
+                victim = next((k for k, s in self._stage.items() if s.used and s.future is None), None)
+                if victim is None:
+                    victim = next(iter(self._stage), None)
+                if victim is None:
+                    raise RuntimeError("expert staging has no slots")
+            if victim is not None and not self._free:
+                slot = self._stage.pop(victim)
+                slot.settle()
+                self._free.append(slot)
+        return self._free.pop()
+
+    def _grow(self) -> bool:
+        if self._slot_parts is None:
+            some = next(iter(self.layers.values()))
+            self._slot_parts = [(-(-int(np.prod(t.shape[1:])) // _IO_ALIGN) * _IO_ALIGN, tuple(t.shape[1:]))
+                                for t in some]
+        stride = sum(nb for nb, _ in self._slot_parts)
+        room = max(1, int(self.stage_bytes // stride)) - self._n_slots
+        if room <= 0:
+            return False
+        n = max(1, min(room, 64, (_STAGE_CHUNK - _IO_ALIGN) // stride))
+        buf, self._pin_stage = _aligned_host(n * stride, self._pin_stage)
+        for s in range(n):
+            views, off = [], s * stride
+            for nb, shape in self._slot_parts:
+                views.append(buf[off:off + int(np.prod(shape))].view(shape))
+                off += nb
+            self._free.append(_StageSlot(views))
+        self._n_slots += n
+        return True
+
+    def stage_bytes_allocated(self) -> int:
+        return self._n_slots * sum(nb for nb, _ in (self._slot_parts or []))
 
     def disk_bytes(self) -> int:
         return sum(os.path.getsize(p) for fs in self.files.values() for p, _ in fs if os.path.exists(p))
@@ -977,6 +1269,9 @@ class PackedMoE(nn.Module):
             self.record.append((ids.cpu(), weights.float().cpu()))
         y = torch.zeros_like(x, dtype=torch.float32)
         counts = torch.bincount(indices.flatten(), minlength=self.n_experts).tolist()
+        prefetch = getattr(self.store, "prefetch", None)
+        if prefetch is not None:  # start reading this layer's experts (all token chunks) before the first is used
+            prefetch(self.layer_id, [i for i, c in enumerate(counts) if c])
         if self.group:
             T = x.size(0)
             ch = self.token_chunk if 0 < self.token_chunk < T else T
@@ -1246,7 +1541,9 @@ class V41Runtime:
     ``keep``: a :class:`~edgecoder.flagship.prune_checkpoint.KeepSpec` (physically pruned: weights come from the
     builder plan, gate rows sliced, experts renumbered) or None (native checkpoint names). ``mask``: optional
     {layer: bool[384]} for the masked-native arm (keep=None). ``layers``: subset of backbone layer ids to run
-    (reduced-layer verification; every consumer must follow its KV/index source), default all."""
+    (reduced-layer verification; every consumer must follow its KV/index source), default all.
+    ``disk_io_workers`` / ``disk_direct`` / ``disk_stage_bytes``: the disk tier's batched reads (see
+    :class:`DiskExpertStore`; ``disk_io_workers=0`` restores the memory-map fault path)."""
 
     def __init__(self, ref_dir: str, tokenizer, src: P.Source, reader: RangeReader, *, keep: P.KeepSpec | None = None,
                  mask: dict[int, torch.Tensor] | None = None, layers: list[int] | None = None, device="cpu",
@@ -1257,7 +1554,8 @@ class V41Runtime:
                  host_cache_bytes: int = 8 << 30, expert_group: int = 0, engram_scales_local: bool = False,
                  fuse_hc: bool = False, fuse_deq: bool = False, engram_workers: int = 128,
                  warm_prompts: list[list[int]] | None = None, spine_fp8: bool = False,
-                 disk_dir: str | None = None, cache_policy: str = "lru", coalesce_bytes: int | None = None):
+                 disk_dir: str | None = None, cache_policy: str = "lru", coalesce_bytes: int | None = None,
+                 disk_io_workers: int | None = None, disk_direct: bool | str = "auto", disk_stage_bytes: int = 3 << 30):
         self.M, self.E = load_reference(ref_dir) if "model" not in sys.modules or not hasattr(
             sys.modules.get("model"), "Block") else (sys.modules["model"], sys.modules["engram"])
         self.device = torch.device(device)
@@ -1299,7 +1597,8 @@ class V41Runtime:
             self.store = HostExpertStore(self.device, host_cache_bytes, policy=cache_policy)
         elif expert_mode == "disk":  # packed experts in memory-mapped files on local disk, device cache
             self.store = DiskExpertStore(self.device, host_cache_bytes, disk_dir or "/content/experts",
-                                         policy=cache_policy)
+                                         policy=cache_policy, io_workers=disk_io_workers, direct=disk_direct,
+                                         stage_bytes=disk_stage_bytes)
         else:
             self.store = LazyExpertStore(src, self._expert_ranges, byte_cache or ByteLRU(2 << 30))
         self.blocks: dict[int, nn.Module] = {}

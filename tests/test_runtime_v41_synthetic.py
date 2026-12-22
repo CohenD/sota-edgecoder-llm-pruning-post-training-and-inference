@@ -289,6 +289,42 @@ def test_t4_options_spine_fp8_host_embed_disk_tier_are_exact(tiny, tmp_path):
             assert rt.store.disk_bytes() > 0
 
 
+@pytest.mark.parametrize("policy,group,stage", [("static", 4, "default"), ("lru", 4, "one-slot"),
+                                                 ("static", 0, "one-slot"), ("lru", 0, "default")])
+def test_disk_tier_batched_reads_equal_memory_map_path(tiny, tmp_path, policy, group, stage):
+    """The disk tier's batched, concurrent reads (prefetch per layer, pinned staging shared by the token chunks of
+    a prefill) against the original memory-map fault path: identical tokens and logits through a chunked batched
+    prefill, decode and an expert-subset swap, and the same device-cache hits / misses / bytes."""
+    c = tiny[0]
+    prompts = [[0, *list(range(500, 530))], [0, *list(range(700, 718))]]  # 31 and 19 tokens: one group, pad 12
+    old = R.PackedMoE.token_chunk
+    outs, stores = [], []
+    try:
+        R.PackedMoE.token_chunk = 8  # 62 prefill tokens -> 8 chunks that re-use one layer's experts
+        for io in (0, 4):
+            kw = {"disk_io_workers": io, "disk_stage_bytes": 1 if stage == "one-slot" else 3 << 30}
+            rt = _rt(tiny, keep=_keep(c), max_batch=2, expert_mode="disk", disk_dir=str(tmp_path / f"io{io}"),
+                     host_cache_bytes=3 * R.EXPERT_BYTES, cache_policy=policy, expert_group=group, **kw)
+            g = R.generate_batch(rt, prompts, 6, stop_ids=())
+            rt.swap_keep(P.KeepSpec.from_lists({str(L): [0, 2, 3, 5, 7, 9] for L in range(c.n_layers)}))
+            sw = rt.forward(torch.tensor([prompts[0]]), 0, full_logits=True)
+            outs.append((g, sw))
+            stores.append(rt.store)
+    finally:
+        R.PackedMoE.token_chunk = old
+    (g0, sw0), (g1, sw1) = outs
+    for r0, r1 in zip(g0["rows"], g1["rows"], strict=True):
+        assert r0["tokens"] == r1["tokens"]
+        assert [s["top_logits"] for s in r0["steps"]] == [s["top_logits"] for s in r1["steps"]]
+    assert torch.equal(sw0, sw1)
+    s0, s1 = stores[0].stats, stores[1].stats
+    assert (s0["hits"], s0["misses"], s0["h2d_bytes"]) == (s1["hits"], s1["misses"], s1["h2d_bytes"])
+    assert s0["disk_reads"] == 0 and 0 < s1["disk_reads"] <= s1["misses"]
+    if stage == "default":  # the prefill's chunks read each expert of a layer once
+        assert s1["stage_hits"] > 0 and s1["disk_reads"] < s1["misses"]
+    stores[1].close()
+
+
 def test_generate_batch_abort_fn(tiny):
     c = tiny[0]
     rt = _rt(tiny, keep=_keep(c), max_batch=2)
@@ -401,7 +437,7 @@ T4_LIKE = [
     pytest.param(lambda p: {"expert_mode": "disk", "disk_dir": str(p / "d"), "host_cache_bytes": 3 * R.EXPERT_BYTES,
                             "cache_policy": "static", "embed_mode": "host", "spine_fp8": True,
                             "engram_scales_local": True, "gate_gemm": "blas", "fuse_deq": True, "fuse_hc": True,
-                            "expert_group": 8, "tiebreak": "stable"}, id="t4-job-options"),
+                            "expert_group": 8, "tiebreak": "stable", "disk_io_workers": 4}, id="t4-job-options"),
     pytest.param(lambda p: {"expert_mode": "host", "host_cache_bytes": 3 * R.EXPERT_BYTES, "cache_policy": "lru"},
                  id="host-lru"),
     pytest.param(lambda p: {"expert_group": 4}, id="resident-grouped"),
