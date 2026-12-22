@@ -1363,7 +1363,7 @@ class V41Runtime:
         for n in self._expert_names(L, i):
             if self.bp is not None:
                 t = self.bp.tensor(n)
-                # backbone experts are planned per keep-set; unpruned DSpark experts are plain copies
+                # backbone experts are planned from the KeepSpec; unpruned DSpark experts are plain copies
                 assert t.kind == "expert" or (t.kind == "copy" and n.startswith("mtp.")), (n, t.kind)
                 out.append((t.src_shard, t.src_start, t.src_end, t.dtype, t.shape))
             else:
