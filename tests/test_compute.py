@@ -84,6 +84,10 @@ def test_colab_available_uses_same_auth(tmp_path, monkeypatch):
     ("[colab] Creating session 'x'...\n[colab] Allocation request for A100 timed out. Run `colab sessions`\n", 0.0),
     ("[colab] Creating session 'x'...\n[colab] Backend returned HTTP 502 while allocating A100. If this\n", 0.0),
     ("[colab] Creating session 'x'...\n[colab] Session ready\nloading model\n[colab] Allocation request for\n", 0.5),
+    ("[colab] Creating session 'x'...\n[colab] Allocation refused (precondition failed). This can mean too many\n", 0.0),
+    ("[colab] --high-mem ignored: this accelerator only offers one machine shape.\n[colab] Creating session 'x'...\n"
+     "[colab] Allocation refused (precondition failed). This can mean\n", 0.0),
+    ("[colab] Creating session 'x'...\n[colab] Backend rejected accelerator 'G4'. You may not have quota\n", 0.0),
     ("", 0.5),
 ])
 def test_colab_bills_nothing_when_no_runtime_assigned(tmp_path, text, billed):

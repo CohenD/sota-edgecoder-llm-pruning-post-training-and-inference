@@ -147,7 +147,7 @@ class ColabCLIProvider(Provider):
         return ["colab", *(["--auth", self.auth] if self.auth else [])]
 
     # Messages colab-cli 0.8.1 prints when the runtime request fails before any VM is assigned.
-    _NO_RUNTIME = ("Allocation request for", "while allocating")
+    _NO_RUNTIME = ("Allocation request for", "while allocating", "Allocation refused", "Backend rejected accelerator")
 
     def billable_hours(self, log, hours):
         """Zero only when the log shows the allocation failed and nothing else happened; otherwise all
@@ -156,7 +156,7 @@ class ColabCLIProvider(Provider):
             lines = [ln for ln in Path(log).read_text(errors="ignore").splitlines() if ln.strip()]
         except OSError:
             return hours
-        if 1 <= len(lines) <= 3 and lines[0].startswith("[colab] Creating session") and \
+        if 1 <= len(lines) <= 4 and any(ln.startswith("[colab] Creating session") for ln in lines) and \
                 any(m in lines[-1] for m in self._NO_RUNTIME) and all(ln.startswith("[colab]") for ln in lines):
             return 0.0
         return hours
