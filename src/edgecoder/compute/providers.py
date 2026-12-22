@@ -189,7 +189,10 @@ class ColabCLIProvider(Provider):
 
     # Messages colab-cli prints when its connection to a still-running kernel drops.
     _LOST = ("Connection was lost",)
-    RECOVER_MARGIN_S = 600.0  # stop polling this long before the cap: time to download artifacts and stop the VM
+    # Stop polling this long before the cap, to download artifacts and stop the VM (seconds each for small artifacts).
+    # A job's own deadline must end before cap - RECOVER_MARGIN_S - session start-up, or a job that lost its client
+    # is torn down before its last results are written (2026-12-22: 600 s cut a run 7 min before its deadline).
+    RECOVER_MARGIN_S = 240.0
 
     def _pull(self, job_id: str, remote: str, local: Path) -> bool:
         try:
