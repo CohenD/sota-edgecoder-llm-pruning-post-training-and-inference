@@ -186,6 +186,31 @@ def test_engram_local_scales_equal_remote(tiny):
     assert r1.reader.stats["engram"]["requests"] < r0.reader.stats["engram"]["requests"]
 
 
+def test_engram_local_scales_gather_under_device_context(tiny):
+    """forward() calls the Engram gather inside `with torch.device(rt.device)`; on a GPU that made the
+    host-side index tensor a CUDA tensor (T4 run, 2026-12-22). A non-CPU default device must not leak in."""
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c), engram_scales_local=True)
+    L = next(iter(rt.engram.scales))
+    ids = torch.tensor([[3, 7, 3]])
+    rt.engram.prefetch(L, ids.numpy())
+    ref_w, ref_s = rt.engram.gather(L, ids)
+
+    class HostOnly:  # meta indexing is permissive, so assert the index device explicitly (CUDA would raise)
+        def __init__(self, t):
+            self.t, self.device = t, t.device
+
+        def __getitem__(self, i):
+            assert i.device == self.device, i.device
+            return self.t[i]
+
+    rt.engram.scales[L] = HostOnly(rt.engram.scales[L])
+    with torch.device("meta"):
+        w, s = rt.engram.gather(L, ids)
+    assert w.device.type == "cpu" and s.device.type == "cpu"
+    assert torch.equal(w, ref_w) and torch.equal(s, ref_s)
+
+
 def test_fused_hc_close_to_eager(tiny):
     ids = torch.tensor([[0, *list(range(1000, 1040))]])
     rt = _rt(tiny)

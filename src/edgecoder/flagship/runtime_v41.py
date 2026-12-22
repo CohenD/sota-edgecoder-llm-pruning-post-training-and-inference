@@ -728,7 +728,7 @@ class HostExpertStore(ResidentExpertStore):
 
     def allocate(self, L, n, shapes):
         def mk(s):
-            t = torch.empty((n, *s), dtype=torch.uint8)
+            t = torch.empty((n, *s), dtype=torch.uint8, device="cpu")
             if self.pin:
                 try:
                     return t.pin_memory()
@@ -1023,7 +1023,7 @@ class EngramRowCache:
                 shard, off, w = self.meta[L]["scale"]
                 name = f"layers.{L}.engram.embed.scale"
                 rows = int(src.header(shard)[1][name]["shape"][0])
-                buf = torch.empty(rows * w, dtype=torch.uint8)
+                buf = torch.empty(rows * w, dtype=torch.uint8, device="cpu")
                 n = rows * w
 
                 def one(a, shard=shard, off=off, buf=buf, n=n):
@@ -1111,7 +1111,9 @@ class EngramRowCache:
                 self.lru.move_to_end((L, r))
         w = torch.frombuffer(bytearray(b"".join(x[0] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
         if L in self.scales:
-            return w, self.scales[L][torch.tensor(flat, dtype=torch.long)]
+            # explicit device: forward() runs this under `with torch.device(rt.device)`, which would otherwise
+            # put the index on the GPU while the scale table lives in host RAM
+            return w, self.scales[L][torch.tensor(flat, dtype=torch.long, device=self.scales[L].device)]
         s = torch.frombuffer(bytearray(b"".join(x[1] for x in rows)), dtype=torch.uint8).view(len(flat), -1)
         return w, s
 
