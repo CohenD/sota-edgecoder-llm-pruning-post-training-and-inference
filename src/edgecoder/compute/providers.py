@@ -13,6 +13,7 @@ Implemented:
 
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,12 @@ class JobSpec:
     high_mem: bool = False
     idle_timeout_s: float = 1800.0   # fail if no output for this long
     artifacts: list[str] = field(default_factory=list)  # remote paths to download before teardown
+    # If the client loses its connection while the remote job keeps running, poll this remote log (append its new
+    # lines to the local log) until a line matches done_pattern (group 1 = the job's exit code), the log goes
+    # stale for idle_timeout_s, or the wall-clock cap is near. None: no recovery (teardown at once).
+    reattach_log: str | None = None
+    done_pattern: str = r"\] exit (-?\d+)\s*$"
+    poll_s: float = 60.0
 
     def __post_init__(self):
         self.script = Path(self.script)
@@ -75,6 +82,10 @@ class Provider(ABC):
     def fetch(self, job: JobSpec, job_id: str, dest: Path) -> list[Path]:  # download artifacts hook
         return []
 
+    def recover(self, job: JobSpec, job_id: str, log: Path, rc: int, t0: float) -> int:
+        """Called when the client command failed, before fetch and teardown; returns the final return code."""
+        return rc
+
     def billable_hours(self, log: Path, hours: float) -> float:
         """Hours to charge. Default: all wall time (conservative)."""
         return hours
@@ -98,6 +109,8 @@ class Provider(ABC):
             with out.open("w") as f:
                 proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=job.max_hours * 3600)
             rc = proc.returncode
+            if rc != 0:
+                rc = self.recover(job, job_id, out, rc, t0)
         except subprocess.TimeoutExpired:
             rc = -9
         finally:
@@ -170,6 +183,64 @@ class ColabCLIProvider(Provider):
         for k, v in job.env.items():
             cmd += ["--env", f"{k}={v}"]
         return [*cmd, str(job.script), *job.args]
+
+    # Messages colab-cli prints when its connection to a still-running kernel drops.
+    _LOST = ("Connection was lost",)
+    RECOVER_MARGIN_S = 600.0  # stop polling this long before the cap: time to download artifacts and stop the VM
+
+    def _pull(self, job_id: str, remote: str, local: Path) -> bool:
+        try:
+            r = subprocess.run([*self._base(), "download", "--session", job_id, remote, str(local)],
+                               capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            return False
+        return r.returncode == 0
+
+    def recover(self, job, job_id, log, rc, t0):
+        """After a lost connection, follow the job through its remote log instead of tearing the VM down."""
+        log = Path(log)
+        if not job.reattach_log or not any(m in log.read_text(errors="ignore") for m in self._LOST):
+            return rc
+        done = re.compile(job.done_pattern)
+        tmp = log.with_name(log.name + ".remote")
+        known = set(log.read_text(errors="ignore").splitlines())
+        start = None
+        last_growth, fails = time.time(), 0
+        deadline = t0 + job.max_hours * 3600 - self.RECOVER_MARGIN_S
+
+        def note(msg):
+            with log.open("a") as f:
+                f.write(f"[edgecoder] {time.strftime('%H:%M:%S', time.gmtime())} {msg}\n")
+
+        note(f"client connection lost (rc={rc}); following remote log {job.reattach_log}")
+        while time.time() < deadline:
+            if not self._pull(job_id, job.reattach_log, tmp):
+                fails += 1
+                if fails >= 5:
+                    note("remote log unavailable 5 times in a row: giving up")
+                    break
+                time.sleep(job.poll_s)
+                continue
+            fails = 0
+            lines = tmp.read_text(errors="ignore").splitlines()
+            if start is None:  # skip what the client already streamed before the drop
+                start = max((i + 1 for i, ln in enumerate(lines) if ln in known), default=0)
+            if len(lines) > start:
+                with log.open("a") as f:
+                    f.write("\n".join(lines[start:]) + "\n")
+                start, last_growth = len(lines), time.time()
+            for ln in reversed(lines):
+                m = done.search(ln)
+                if m:
+                    note(f"remote job finished: exit {m.group(1)}")
+                    return int(m.group(1))
+            if time.time() - last_growth > job.idle_timeout_s:
+                note(f"remote log stale for {job.idle_timeout_s:.0f} s: giving up")
+                break
+            time.sleep(job.poll_s)
+        else:
+            note("wall-clock cap near: giving up")
+        return rc
 
     def fetch(self, job, job_id, dest):
         got = []

@@ -1,3 +1,6 @@
+import sys
+import time
+
 import pytest
 
 from edgecoder.compute import (
@@ -96,3 +99,76 @@ def test_local_provider_runs_and_logs(tmp_path):
     res = LocalProvider(ledger=led, log_dir=tmp_path / "jobs").launch(JobSpec("t", script), dry_run=False)
     assert res.returncode == 0 and res.stdout_path.read_text().strip() == "ok"
     assert led.summary()["open_jobs"] == [] and led.spent() == 0
+
+
+def _lost_log(tmp_path):
+    log = tmp_path / "job.log"
+    log.write_text("[colab] Session READY\n[10:00:00 +1s] a\n[10:00:01 +2s] b\nRuntimeError: Connection was lost.\n")
+    return log
+
+
+def _puller(contents):
+    """A fake `colab download` that serves successive remote log contents (the last one repeats)."""
+    calls = []
+
+    def pull(job_id, remote, local):
+        calls.append(remote)
+        local.write_text(contents[min(len(calls), len(contents)) - 1])
+        return True
+    return pull, calls
+
+
+def test_colab_recover_follows_remote_log_to_exit(tmp_path, monkeypatch):
+    p = ColabCLIProvider(ledger=ledger(tmp_path))
+    pull, calls = _puller(["[10:00:00 +1s] a\n[10:00:01 +2s] b\n[10:05:00 +300s] c\n",
+                           "[10:00:00 +1s] a\n[10:00:01 +2s] b\n[10:05:00 +300s] c\n[10:09:00 +540s] exit 0\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    log = _lost_log(tmp_path)
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/content/rt_out/job.log",
+                  poll_s=0)
+    assert p.recover(job, "t-1", log, 1, time.time()) == 0
+    text = log.read_text()
+    assert text.count("] a\n") == 1 and text.count("] b\n") == 1  # already-streamed lines are not repeated
+    assert "] c\n" in text and "] exit 0\n" in text and "remote job finished: exit 0" in text
+    assert calls == ["/content/rt_out/job.log"] * 2
+
+
+def test_colab_recover_only_after_lost_connection(tmp_path, monkeypatch):
+    p = ColabCLIProvider(ledger=ledger(tmp_path))
+    pull, calls = _puller(["x\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    log = tmp_path / "job.log"
+    log.write_text("Traceback ...\nValueError: boom\n")
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/r.log", poll_s=0)
+    assert p.recover(job, "t-1", log, 1, time.time()) == 1 and calls == []
+    log2 = _lost_log(tmp_path)  # lost connection but no reattach_log: no recovery either
+    assert p.recover(JobSpec("t", tmp_path / "j.py", poll_s=0), "t-1", log2, 1, time.time()) == 1 and calls == []
+
+
+def test_colab_recover_gives_up_on_stale_log(tmp_path, monkeypatch):
+    p = ColabCLIProvider(ledger=ledger(tmp_path))
+    pull, _ = _puller(["[10:00:00 +1s] a\n[10:00:01 +2s] b\n[10:01:00 +60s] still going\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    log = _lost_log(tmp_path)
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/r.log", poll_s=0,
+                  idle_timeout_s=0.0)
+    assert p.recover(job, "t-1", log, 1, time.time()) == 1
+    assert "stale" in log.read_text() and log.read_text().count("still going") == 1
+
+
+def test_launch_recovers_after_lost_connection(tmp_path, monkeypatch):
+    led = ledger(tmp_path)
+    p = ColabCLIProvider(ledger=led, log_dir=tmp_path / "jobs")
+    monkeypatch.setattr(p, "available", lambda: (True, "test"))
+    monkeypatch.setattr(p, "command", lambda job, job_id: [sys.executable, "-c",
+                                                            "print('RuntimeError: Connection was lost.'); raise SystemExit(1)"])
+    fetched, stopped = [], []
+    monkeypatch.setattr(p, "fetch", lambda job, job_id, dest: fetched.append(job_id) or [])
+    monkeypatch.setattr(p, "cleanup", lambda job_id: stopped.append(job_id))
+    pull, _ = _puller(["[11:00:00 +5s] working\n[11:00:09 +9s] exit 0\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=0.5, reattach_log="/r.log", poll_s=0)
+    res = p.launch(job, dry_run=False)
+    assert res.returncode == 0 and fetched == [res.job_id] and stopped == [res.job_id]
+    assert "] exit 0" in res.stdout_path.read_text()
+    assert led.summary()["open_jobs"] == []
