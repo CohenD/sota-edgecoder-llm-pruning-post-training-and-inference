@@ -224,3 +224,32 @@ def test_generate_batch_stop_fn_and_step_stats(tiny):
     st = g["groups"][0]["steps"]
     assert st and all("net_requests" in s and "engram_misses" in s for s in st)
     assert "prefill" in g["groups"][0] and "total" in g["groups"][0]
+
+
+def test_t4_options_spine_fp8_host_embed_disk_tier_are_exact(tiny, tmp_path):
+    """FP8-stored spine (dequantised per call), host-RAM embedding and the memory-mapped disk expert tier (both
+    cache policies) change placement only: logits must be bitwise equal to the resident bf16 arm."""
+    c = tiny[0]
+    ids = torch.tensor([[0, *list(range(700, 740))]])
+    ref_rt = _rt(tiny, keep=_keep(c), expert_group=4)
+    ref = ref_rt.forward(ids, 0, full_logits=True)
+    ref_d = ref_rt.forward(torch.tensor([[9]]), ids.shape[1])
+    for kw in ({"spine_fp8": True}, {"embed_mode": "host"},
+               {"expert_mode": "disk", "disk_dir": str(tmp_path / "lru"), "host_cache_bytes": 3 * R.EXPERT_BYTES},
+               {"expert_mode": "disk", "disk_dir": str(tmp_path / "st"), "host_cache_bytes": 3 * R.EXPERT_BYTES,
+                "cache_policy": "static", "spine_fp8": True, "embed_mode": "host"}):
+        rt = _rt(tiny, keep=_keep(c), expert_group=4, **kw)
+        assert torch.equal(rt.forward(ids, 0, full_logits=True), ref), kw
+        assert torch.equal(rt.forward(torch.tensor([[9]]), ids.shape[1]), ref_d), kw
+        if kw.get("expert_mode") == "disk":
+            assert rt.store.disk_bytes() > 0 and rt.store.stats["misses"] > 0
+            rt.swap_keep(P.KeepSpec.from_lists({str(L): [0, 2, 3, 5, 7, 8] for L in range(c.n_layers)}))  # shrink
+            assert rt.store.disk_bytes() > 0
+
+
+def test_generate_batch_abort_fn(tiny):
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c), max_batch=2)
+    prompts = [[0, *list(range(500, 520))], [0, *list(range(600, 620))]]
+    g = R.generate_batch(rt, prompts, 8, abort_fn=lambda n, sec, cap: n >= 3)
+    assert g["groups"][0].get("aborted") and len(g["groups"][0]["steps"]) == 3

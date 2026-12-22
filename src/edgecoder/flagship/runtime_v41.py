@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures as cf
+import contextlib
 import http.client
 import importlib.util
 import json
@@ -363,6 +364,8 @@ def qlinear(x, weight, bias=None):
         return F.linear(x, weight)
     xq, s = act_quant(x.to(BF16), 32, "ue8m0", torch.float8_e8m0fnu, inplace=False)
     xd = (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(BF16)
+    if getattr(weight, "packed_scale", None) is not None:  # FP8-stored spine: same bf16 values, made per call
+        return F.linear(xd, deq_fp8_blocks(weight, weight.packed_scale))
     return F.linear(xd, weight)
 
 
@@ -452,6 +455,17 @@ def deq_fp8(w: torch.Tensor, s: torch.Tensor, block: int = 32) -> torch.Tensor:
         blk = w8[r0:r1].float().view((r1 - r0) // block, block, i // block, block)
         out[r0:r1] = (blk * sf[r0 // block:r1 // block, None, :, None]).view(r1 - r0, i).to(BF16)
     return out
+
+
+def deq_fp8_blocks(w: torch.Tensor, s: torch.Tensor, block: int = 32) -> torch.Tensor:
+    """F8_E4M3 [out, in] + E8M0 [out/32, in/32] -> bf16 in one broadcast multiply (exact: every E4M3 value times a
+    power of two is a bf16 value, rounded once from the fp32 product exactly as :func:`deq_fp8`). Shapes that are not
+    multiples of 32 fall back to :func:`deq_fp8`."""
+    o, i = w.shape
+    if o % block or i % block:
+        return deq_fp8(w, s, block)
+    w8 = w.view(torch.float8_e4m3fn).view(o // block, block, i // block, block).to(BF16)
+    return (w8 * _e8m0_bf16(s.view(torch.uint8))[:, None, :, None]).view(o, i)
 
 
 _ST_DTYPES = {"BF16": torch.bfloat16, "F32": torch.float32, "F16": torch.float16, "F8_E4M3": torch.float8_e4m3fn,
@@ -600,11 +614,14 @@ class HostExpertStore(ResidentExpertStore):
     """Packed experts in host RAM (pinned when possible) with a device-side LRU of packed experts: a miss copies
     one expert (18.8 MB) host -> device. Counters: hits, misses, bytes copied, seconds spent in copies."""
 
-    def __init__(self, device, cache_bytes: int, pin: bool = True):
+    def __init__(self, device, cache_bytes: int, pin: bool = True, policy: str = "lru"):
         super().__init__("cpu")
         self.dev = torch.device(device)
         self.cap = max(8, int(cache_bytes // EXPERT_BYTES))
         self.pin = pin
+        # 'lru' evicts; 'static' keeps the first `cap` experts it sees (better when one decode step touches more
+        # experts than fit: LRU over a cyclic layer-by-layer sweep then hits almost never)
+        self.policy = policy
         self.cache: collections.OrderedDict = collections.OrderedDict()
         self.stats = {"hits": 0, "misses": 0, "h2d_bytes": 0, "h2d_s": 0.0}
 
@@ -634,7 +651,8 @@ class HostExpertStore(ResidentExpertStore):
         out = tuple(t[i].to(self.dev, non_blocking=self.pin) for t in self.layers[L])
         self.stats["misses"] += 1
         self.stats["h2d_bytes"] += EXPERT_BYTES
-        self.cache[key] = out
+        if self.policy == "lru" or len(self.cache) < self.cap:
+            self.cache[key] = out
         while len(self.cache) > self.cap:
             self.cache.popitem(last=False)
         self.stats["h2d_s"] += time.time() - t0
@@ -642,6 +660,53 @@ class HostExpertStore(ResidentExpertStore):
 
     def device_bytes(self) -> int:
         return len(self.cache) * EXPERT_BYTES
+
+
+def _majflt() -> int:
+    try:
+        with open("/proc/self/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[9])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+class DiskExpertStore(HostExpertStore):
+    """Packed experts in per-layer files on local disk, memory-mapped: the OS page cache is the host-RAM tier and
+    whatever does not fit is read from disk on use. Device cache as in :class:`HostExpertStore`. Extra counter:
+    ``majflt`` (major page faults of this process, i.e. disk reads, absolute)."""
+
+    def __init__(self, device, cache_bytes: int, root: str, policy: str = "lru"):
+        super().__init__(device, cache_bytes, pin=False, policy=policy)
+        self.root = root
+        os.makedirs(root, exist_ok=True)
+        self.files: dict[int, list] = {}
+        self._gen = 0
+        self.stats["majflt"] = _majflt()
+
+    def allocate(self, L, n, shapes):
+        self._gen += 1
+        parts, files = [], []
+        for k, s in enumerate(shapes):
+            path = os.path.join(self.root, f"L{L:02d}_p{k}_g{self._gen}.bin")
+            mm = np.memmap(path, dtype=np.uint8, mode="w+", shape=(n, *s))
+            parts.append(torch.from_numpy(mm))
+            files.append((path, mm))
+        self.layers[L] = parts
+        self.files[L] = files
+
+    def drop_layer(self, L):
+        super().drop_layer(L)
+        for path, _mm in self.files.pop(L, []):
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+    def expert(self, L, i):
+        out = super().expert(L, i)
+        self.stats["majflt"] = _majflt()
+        return out
+
+    def disk_bytes(self) -> int:
+        return sum(os.path.getsize(p) for fs in self.files.values() for p, _ in fs if os.path.exists(p))
 
 
 class ByteLRU:
@@ -971,13 +1036,15 @@ class EngramRowsEmbedding(nn.Module):
 class _Embed(nn.Module):
     """Token embedding, either resident or row-by-row from the Hub (CPU tests)."""
 
-    def __init__(self, weight: torch.Tensor | None, row_fetch: Callable[[list[int]], torch.Tensor] | None):
+    def __init__(self, weight: torch.Tensor | None, row_fetch: Callable[[list[int]], torch.Tensor] | None,
+                 out_device=None):
         super().__init__()
-        self.weight, self.row_fetch = weight, row_fetch
+        self.weight, self.row_fetch, self.out_device = weight, row_fetch, out_device
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         if self.weight is not None:
-            return F.embedding(ids, self.weight)
+            out = F.embedding(ids.to(self.weight.device), self.weight)
+            return out if self.out_device is None else out.to(self.out_device)
         rows = self.row_fetch(ids.reshape(-1).tolist())
         return rows.view(*ids.shape, -1)
 
@@ -998,13 +1065,15 @@ class V41Runtime:
                  share_spine_with: V41Runtime | None = None, load_workers: int = 32, log=print,
                  host_cache_bytes: int = 8 << 30, expert_group: int = 0, engram_scales_local: bool = False,
                  fuse_hc: bool = False, fuse_deq: bool = False, engram_workers: int = 128,
-                 warm_prompts: list[list[int]] | None = None):
+                 warm_prompts: list[list[int]] | None = None, spine_fp8: bool = False,
+                 disk_dir: str | None = None, cache_policy: str = "lru"):
         self.M, self.E = load_reference(ref_dir) if "model" not in sys.modules or not hasattr(
             sys.modules.get("model"), "Block") else (sys.modules["model"], sys.modules["engram"])
         self.device = torch.device(device)
         self.src, self.reader, self.log = src, reader, log
         self.keep, self.mask, self.gate_gemm, self.tiebreak = keep, mask, gate_gemm, tiebreak
         self.load_workers = load_workers
+        self.spine_fp8 = spine_fp8
         self.bp = None
         if keep is not None:
             self.bp = P.plan(src, keep, P.BuildOptions(drop_vision=True), config=src.read_json("config.json"))
@@ -1033,7 +1102,10 @@ class V41Runtime:
         if expert_mode == "resident":
             self.store: ExpertStore = ResidentExpertStore(self.device)
         elif expert_mode == "host":  # packed experts in host RAM, device LRU of host_cache_bytes
-            self.store = HostExpertStore(self.device, host_cache_bytes)
+            self.store = HostExpertStore(self.device, host_cache_bytes, policy=cache_policy)
+        elif expert_mode == "disk":  # packed experts in memory-mapped files on local disk, device cache
+            self.store = DiskExpertStore(self.device, host_cache_bytes, disk_dir or "/content/experts",
+                                         policy=cache_policy)
         else:
             self.store = LazyExpertStore(src, self._expert_ranges, byte_cache or ByteLRU(2 << 30))
         self.blocks: dict[int, nn.Module] = {}
@@ -1114,6 +1186,8 @@ class V41Runtime:
         del d
         if embed_mode == "resident":
             self.embed = _Embed(self._read("embed.weight").to(self.device, BF16), None)
+        elif embed_mode == "host":  # table in host RAM, rows gathered on the CPU (small GPUs)
+            self.embed = _Embed(self._read("embed.weight").to("cpu", BF16), None, out_device=self.device)
         else:
             dt, shape = self._ckpt_meta("embed.weight")
             shard = self.src.weight_map()["embed.weight"]
@@ -1155,6 +1229,13 @@ class V41Runtime:
                 if isinstance(mod, M.Linear) and pname == "weight":
                     kind = None
                     sc = data.get(ckn[:-len("weight")] + "scale")
+                    if p.dtype == torch.float8_e4m3fn and self.spine_fp8:
+                        newp = nn.Parameter(t.view(torch.float8_e4m3fn), requires_grad=False)
+                        newp.qkind, newp.packed_scale = "fp8", sc.to(dev).view(torch.uint8)
+                        mod.weight = newp
+                        if getattr(mod, "scale", None) is not None:
+                            mod.scale = None
+                        continue
                     if p.dtype == torch.float8_e4m3fn:
                         t, kind = deq_fp8(t, sc.to(dev)), "fp8"
                     elif p.dtype == torch.float4_e2m1fn_x2:
@@ -1406,7 +1487,7 @@ def _stats_delta(s0, s1) -> dict:
 
 def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int, stop_ids: Iterable[int] = (1,),
                    pad_id: int = 2, topk_record: int = 5, time_limit_s: float | None = None,
-                   stop_fn=None) -> dict:
+                   stop_fn=None, abort_fn=None) -> dict:
     """Greedy decode of several prompts at once (left-padded batch, one decode step for all rows).
 
     Exactness conditions (see :func:`mask_pad_indices`): every pad length is a multiple of 2 (the largest
@@ -1454,6 +1535,9 @@ def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int
                             recs[j].append({"top_ids": top.indices[j].tolist(), "top_logits": top.values[j].tolist()})
                             done[j] = nxt[j] in stop or bool(stop_fn and stop_fn(chunk[j], toks[j]))
                     if all(done) or pos >= a.max_seq_len - 1 or (time_limit_s and time.time() - t_all > time_limit_s):
+                        break
+                    if abort_fn is not None and abort_fn(len(gi["steps"]), sum(x["s"] for x in gi["steps"]), new):
+                        gi["aborted"] = True
                         break
                     ss0 = _stats_snap(rt)
                     s0 = time.time()

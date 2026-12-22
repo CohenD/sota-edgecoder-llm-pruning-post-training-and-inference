@@ -62,6 +62,11 @@ def test_deq_fp8_matches_naive(shape):
     sf = _naive_e8m0(s).repeat_interleave(32, 0)[:o].repeat_interleave(32, 1)[:, :i]
     ref = (w.view(torch.float8_e4m3fn).float() * sf).to(BF16)
     assert torch.equal(R.deq_fp8(w, s), ref)
+    assert torch.equal(R.deq_fp8_blocks(w, s), ref)  # block-broadcast path (falls back for ragged shapes)
+    s2 = s.clone()
+    s2.view(-1)[:3] = torch.tensor([0, 3, 250], dtype=torch.uint8)  # subnormal/large scales
+    sf2 = _naive_e8m0(s2).repeat_interleave(32, 0)[:o].repeat_interleave(32, 1)[:, :i]
+    assert torch.equal(R.deq_fp8_blocks(w, s2), (w.view(torch.float8_e4m3fn).float() * sf2).to(BF16))
 
 
 def test_act_quant_pow2_scale_and_fp8_values():
