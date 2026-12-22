@@ -253,3 +253,35 @@ def test_generate_batch_abort_fn(tiny):
     prompts = [[0, *list(range(500, 520))], [0, *list(range(600, 620))]]
     g = R.generate_batch(rt, prompts, 8, abort_fn=lambda n, sec, cap: n >= 3)
     assert g["groups"][0].get("aborted") and len(g["groups"][0]["steps"]) == 3
+
+
+def test_coalesced_expert_loading_is_bytewise_identical(tiny):
+    """Merged range reads (fewer requests) store exactly the bytes of one read per tensor, also on a swap that
+    reuses resident experts; logits are bitwise equal."""
+    c, d, _tok, _src = tiny
+
+    class Counting(P.LocalSource):
+        n = 0
+
+        def read(self, shard, start, end):
+            type(self).n += 1
+            return super().read(shard, start, end)
+
+    ids = torch.tensor([[0, *list(range(300, 330))]])
+    out = {}
+    for cb in (0, None):
+        src = Counting(d)
+        rt = _rt((c, d, _tok, src), keep=_keep(c), coalesce_bytes=cb)
+        out[cb] = (rt, rt.load_stats["expert_requests"], rt.forward(ids, 0, full_logits=True))
+    (r0, n0, l0), (r1, n1, l1) = out[0], out[None]
+    assert n0 == c.n_layers * 8 * 6 and n1 < n0
+    assert torch.equal(l0, l1)
+    for L in range(c.n_layers):
+        for a, b in zip(r0.store.layers[L], r1.store.layers[L], strict=True):
+            assert torch.equal(a, b)
+    new = P.KeepSpec.from_lists({str(L): [1, 2, 3, 6, 7, 8, 12, 15] for L in range(c.n_layers)})
+    r1.swap_keep(new)
+    fresh = _rt((c, d, _tok, Counting(d)), keep=new, coalesce_bytes=0)
+    for L in range(c.n_layers):
+        for a, b in zip(r1.store.layers[L], fresh.store.layers[L], strict=True):
+            assert torch.equal(a, b)

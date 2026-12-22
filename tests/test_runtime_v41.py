@@ -322,3 +322,101 @@ def test_range_reader_gives_up_after_bounded_backoffs(monkeypatch):
     monkeypatch.setattr(R.time, "sleep", lambda s: None)
     with pytest.raises(OSError, match="HTTP 429"):
         rr.get("x.safetensors", 0, 4)
+
+
+class _FakeClock:
+    """time.time / time.sleep stand-in: sleeping advances the clock."""
+
+    def __init__(self, t0: float = 1000.0):
+        self.t, self.slept = t0, []
+
+    def time(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.slept.append(s)
+        self.t += s
+
+
+def test_range_reader_429_honours_ratelimit_reset_and_pauses_all(monkeypatch):
+    """A 429 carrying the Hub's ``RateLimit: ...;t=<seconds>`` waits for that reset (not the exponential cap),
+    pauses every thread until then, halves the pacing rate and records the server headers and the wall time."""
+    rr = R.RangeReader()
+    rr.max_rps = 100.0
+    clk = _FakeClock()
+    monkeypatch.setattr(R.time, "time", clk.time)
+    monkeypatch.setattr(R.time, "sleep", clk.sleep)
+    monkeypatch.setattr(R.random, "random", lambda: 0.0)
+    replies = [(429, {"ratelimit": '"resolvers";r=0;t=75', "ratelimit-policy": '"fixed window";"resolvers";q=3000;w=300',
+                      "x-cache": "Error from cloudfront", "set-cookie": "dropped"}, b""), (206, {}, b"abcd")]
+
+    class FakeConn:
+        def request(self, path, headers):
+            return replies.pop(0)
+
+    monkeypatch.setattr(rr, "_resolve", lambda fname, force=False: ("cdn.example", "/f"))
+    monkeypatch.setattr(rr, "_conn", lambda host: FakeConn())
+    assert rr.get("x.safetensors", 0, 4) == b"abcd"
+    b = rr.snapshot()["backoff"]
+    assert b["requests"] == 1 and b["seconds"] == pytest.approx(75.0) and b["wall_s"] == pytest.approx(75.0)
+    assert b["by_status"] == {"429@cdn": 1} and rr.max_rps == 50.0 and b["max_rps_now"] == 50.0
+    smp = b["samples"][0]
+    assert smp["ratelimit"].endswith("t=75") and "ratelimit-policy" in smp and "set-cookie" not in smp
+    assert rr._pause_until == pytest.approx(1075.0)
+    rr._throttle()  # the pause has passed on this clock: only the pacing slot (1/50 s after the retry) remains
+    assert clk.t == pytest.approx(1075.0 + 1 / 50)
+
+
+def test_range_reader_paces_and_counts_wall_time_of_overlapping_waits(monkeypatch):
+    rr = R.RangeReader()
+    rr.max_rps = 10.0
+    clk = _FakeClock()
+    monkeypatch.setattr(R.time, "time", clk.time)
+    monkeypatch.setattr(R.time, "sleep", clk.sleep)
+    for _ in range(5):
+        rr._throttle()
+    th = rr.snapshot()["throttle"]
+    assert th["requests"] == 4 and th["seconds"] == pytest.approx(0.4) and th["wall_s"] == pytest.approx(0.4)
+    # two waits that overlap in wall time count once in wall_s, twice in seconds
+    with rr._lock:
+        assert rr._union_wait(2000.0, 2010.0) == pytest.approx(10.0)
+        assert rr._union_wait(2005.0, 2012.0) == pytest.approx(2.0)
+
+
+def test_coalesced_runs_merge_adjacent_ranges_up_to_cap():
+    rt = R.V41Runtime.__new__(R.V41Runtime)
+    lay = {0: [("s", 0, 10), ("s", 10, 20), ("s", 100, 104)], 1: [("s", 20, 30), ("s", 30, 40), ("s", 104, 108)],
+           2: [("t", 0, 10), ("t", 10, 20), ("t", 40, 44)]}
+    rt._expert_ranges = lambda L, i: [(*r, "I8", [1, r[2] - r[1]]) for r in lay[i]]
+    rt.coalesce_bytes = 1 << 20
+    runs = rt._coalesced_runs(0, [0, 1, 2])
+    assert [(r[0], r[1], r[2]) for r in runs] == [("s", 0, 40), ("s", 100, 108), ("t", 0, 20), ("t", 40, 44)]
+    assert runs[0][3] == [(0, 0, 0, 10), (0, 1, 10, 20), (1, 0, 20, 30), (1, 1, 30, 40)]
+    rt.coalesce_bytes = 20  # cap: at most 20 B per request
+    assert [(r[1], r[2]) for r in rt._coalesced_runs(0, [0, 1]) if r[0] == "s"] == [(0, 20), (20, 40), (100, 108)]
+    rt.coalesce_bytes = 0  # one request per tensor
+    assert len(rt._coalesced_runs(0, [0, 1, 2])) == 9
+
+
+def test_range_reader_halves_once_per_429_episode_and_recovers(monkeypatch):
+    rr = R.RangeReader()
+    rr.max_rps = 400.0
+    clk = _FakeClock()
+    monkeypatch.setattr(R.time, "time", clk.time)
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)  # several threads' 429s arrive at the same instant
+    monkeypatch.setattr(R.random, "random", lambda: 0.0)
+    for _ in range(50):  # in-flight requests of one burst all return 429
+        rr._backoff(0, {"retry-after": "10"}, 429, "cdn")
+    assert rr.max_rps == 200.0 and rr.snapshot()["backoff"]["requests"] == 50
+    clk.t += 11  # after the pause: a new 429 starts a new episode
+    rr._backoff(0, {"retry-after": "10"}, 429, "cdn")
+    assert rr.max_rps == 100.0
+    clk.t += 301  # quiet period: one step back up per recover_s, never above the original rate
+    rr._throttle()
+    assert rr.max_rps == 125.0
+    rr._throttle()
+    assert rr.max_rps == 125.0
+    for _ in range(10):
+        clk.t += 301
+        rr._throttle()
+    assert rr.max_rps == 400.0

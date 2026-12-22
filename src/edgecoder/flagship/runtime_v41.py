@@ -121,6 +121,19 @@ class RangeReader:
         self._lock = threading.Lock()
         self.stats: dict[str, dict] = collections.defaultdict(lambda: {"bytes": 0, "requests": 0, "seconds": 0.0})
         self.max_backoffs, self.backoff_base, self.backoff_cap = 8, 2.0, 60.0  # waits land in stats['backoff']
+        self.ratelimit_cap = 330.0  # a server-announced reset (RateLimit t=, 5-min windows) is honoured up to this
+        # Pacing: at most ``max_rps`` request starts per second over all threads (None: unpaced). The first 429 of an
+        # episode (one arriving after the previous pause ended) halves it, down to ``min_rps``; after
+        # ``recover_s`` without a 429 it grows x1.25 back towards the value it had before the first 429. A 429 also
+        # pauses every thread until the announced (or backed-off) reset.
+        self.max_rps: float | None = None
+        self.min_rps, self.recover_s = 20.0, 300.0
+        self._rps_ceiling: float | None = None
+        self._last_429 = 0.0
+        self._next_slot = 0.0
+        self._pause_until = 0.0
+        self._wait_until = 0.0  # end of the latest recorded wait (wall-clock union of overlapping waits)
+        self._throttle_until = 0.0
 
     def _conn(self, host: str) -> _Conn:
         d = getattr(self._tl, "conns", None)
@@ -137,10 +150,11 @@ class RangeReader:
                 return s[0], s[1]
         path = f"/{self.repo}/resolve/{self.rev}/{urllib.parse.quote(fname)}"
         for attempt in range(self.max_backoffs + 1):
+            self._throttle()
             st, hd, _ = self._conn(self.host).request(path, {"User-Agent": self.ua, "Range": "bytes=0-0"})
             if st not in _RETRY_STATUS or attempt == self.max_backoffs:
                 break
-            self._backoff(attempt, hd)
+            self._backoff(attempt, hd, st, "resolve")
         if st in (301, 302, 303, 307, 308):
             u = urllib.parse.urlparse(urllib.parse.urljoin(f"https://{self.host}{path}", hd["location"]))
             host, p = u.netloc, u.path + ("?" + u.query if u.query else "")
@@ -152,15 +166,74 @@ class RangeReader:
             self._signed[fname] = (host, p, time.time())
         return host, p
 
-    def _backoff(self, attempt: int, headers: dict) -> None:
-        """Sleep before retrying a 429/5xx: Retry-After when the server gives seconds, else exponential with jitter."""
-        ra = headers.get("retry-after", "")
-        wait = float(ra) if ra.strip().isdigit() else self.backoff_base * 2 ** attempt * (0.5 + random.random())
-        wait = min(wait, self.backoff_cap)
+    def _union_wait(self, start: float, end: float) -> float:
+        """Wall seconds of [start, end) not already covered by earlier recorded waits (caller holds the lock)."""
+        add = max(0.0, end - max(start, self._wait_until))
+        self._wait_until = max(self._wait_until, end)
+        return add
+
+    def _throttle(self) -> None:
+        """Wait for a global pause (after a 429) to end and for this request's pacing slot."""
         with self._lock:
+            now = time.time()
+            t = max(now, self._pause_until)
+            if (self.max_rps and self._rps_ceiling and self.max_rps < self._rps_ceiling
+                    and now - self._last_429 > self.recover_s):
+                self.max_rps = min(self._rps_ceiling, self.max_rps * 1.25)
+                self._last_429 = now  # next step up after another quiet period
+                self.stats["backoff"]["max_rps_now"] = self.max_rps
+            if self.max_rps:
+                t = max(t, self._next_slot)
+                self._next_slot = t + 1.0 / self.max_rps
+            wait = t - now
+            if wait > 1e-3:
+                s = self.stats["throttle"]
+                s["requests"] += 1
+                s["seconds"] += wait
+                s["wall_s"] = s.get("wall_s", 0.0) + max(0.0, t - max(now, self._throttle_until))
+                self._throttle_until = max(self._throttle_until, t)
+        if wait > 1e-3:
+            time.sleep(wait)
+
+    def _backoff(self, attempt: int, headers: dict, status: int = 0, where: str = "cdn") -> None:
+        """Wait before retrying a 429/5xx. The wait is the server's reset when announced (``RateLimit: ...;t=<s>``,
+        then ``Retry-After: <s>``), else exponential with jitter (capped at ``backoff_cap``). A 429 pauses all
+        threads until then and halves the pacing rate. Counted in stats['backoff']: ``requests`` (waits),
+        ``seconds`` (summed over threads), ``wall_s`` (wall-clock union), ``by_status``, first header samples."""
+        rl = headers.get("ratelimit", "")
+        t_reset = None
+        for part in rl.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "t" and v.strip().isdigit():
+                t_reset = float(v)
+        ra = headers.get("retry-after", "").strip()
+        if t_reset is not None:
+            wait = min(t_reset + random.random(), self.ratelimit_cap)
+        elif ra.isdigit():
+            wait = min(float(ra), self.ratelimit_cap)
+        else:
+            wait = min(self.backoff_base * 2 ** attempt * (0.5 + random.random()), self.backoff_cap)
+        with self._lock:
+            now = time.time()
+            if status == 429:
+                if self.max_rps and now >= self._pause_until:  # once per episode, not once per in-flight request
+                    self._rps_ceiling = self._rps_ceiling or self.max_rps
+                    self.max_rps = max(self.min_rps, self.max_rps / 2)
+                self._last_429 = now
+                self._pause_until = max(self._pause_until, now + wait)
             b = self.stats["backoff"]
             b["requests"] += 1
             b["seconds"] += wait
+            b["wall_s"] = b.get("wall_s", 0.0) + self._union_wait(now, now + wait)
+            key = f"{status}@{where}"
+            b.setdefault("by_status", {})[key] = b.get("by_status", {}).get(key, 0) + 1
+            smp = b.setdefault("samples", [])
+            if len(smp) < 4:  # server headers only (rate-limit policy, cache, retry hints); no request data
+                smp.append({"t": round(now, 1), "status": status, "where": where, "wait_s": round(wait, 2),
+                            **{k: v for k, v in headers.items()
+                               if k.startswith(("ratelimit", "retry-after", "x-cache", "server", "via"))}})
+            if self.max_rps:
+                b["max_rps_now"] = self.max_rps
         time.sleep(wait)
 
     def get(self, fname: str, start: int, end: int, cat: str = "weights") -> bytes:
@@ -171,9 +244,10 @@ class RangeReader:
         st, force, backoffs = None, False, 0
         for _ in range(4 + self.max_backoffs):
             host, p = self._resolve(fname, force=force)
+            self._throttle()
             st, hd, body = self._conn(host).request(p, {"User-Agent": self.ua, "Range": f"bytes={start}-{end - 1}"})
             if st in _RETRY_STATUS and backoffs < self.max_backoffs:  # rate limit / overload: wait, keep the link
-                self._backoff(backoffs, hd)
+                self._backoff(backoffs, hd, st, "resolve" if host == self.host else "cdn")
                 backoffs += 1
                 force = False
                 continue
@@ -201,7 +275,8 @@ class RangeReader:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {k: dict(v) for k, v in self.stats.items()}
+            return {k: {kk: (dict(vv) if isinstance(vv, dict) else list(vv) if isinstance(vv, list) else vv)
+                        for kk, vv in v.items()} for k, v in self.stats.items()}
 
 
 def hub_source(reader: RangeReader, workers: int = 32, chunk: int = 8 << 20) -> P.HubSource:
@@ -1092,13 +1167,16 @@ class V41Runtime:
                  host_cache_bytes: int = 8 << 30, expert_group: int = 0, engram_scales_local: bool = False,
                  fuse_hc: bool = False, fuse_deq: bool = False, engram_workers: int = 128,
                  warm_prompts: list[list[int]] | None = None, spine_fp8: bool = False,
-                 disk_dir: str | None = None, cache_policy: str = "lru"):
+                 disk_dir: str | None = None, cache_policy: str = "lru", coalesce_bytes: int | None = None):
         self.M, self.E = load_reference(ref_dir) if "model" not in sys.modules or not hasattr(
             sys.modules.get("model"), "Block") else (sys.modules["model"], sys.modules["engram"])
         self.device = torch.device(device)
         self.src, self.reader, self.log = src, reader, log
         self.keep, self.mask, self.gate_gemm, self.tiebreak = keep, mask, gate_gemm, tiebreak
         self.load_workers = load_workers
+        # expert loads: adjacent byte ranges of one shard are merged into requests of at most this size (default
+        # the source's chunk, so HubSource does not split them again; 0 = one request per tensor)
+        self.coalesce_bytes = int(getattr(src, "chunk", 64 << 20) if coalesce_bytes is None else coalesce_bytes)
         self.spine_fp8 = spine_fp8
         self.bp = None
         if keep is not None:
@@ -1196,6 +1274,22 @@ class V41Runtime:
                 a, b = h[n]["data_offsets"]
                 out.append((shard, base + a, base + b, h[n]["dtype"], h[n]["shape"]))
         return out
+
+    def _coalesced_runs(self, L: int, ids: list[int]) -> list[list]:
+        """Layer L's expert tensors for local ids ``ids`` as merged byte ranges [shard, start, end, [(id, part, a, b)]]:
+        ranges adjacent in a shard (an expert's three weights, its three scales, neighbouring kept experts) share a
+        request of at most ``coalesce_bytes``. The bytes are identical to one read per tensor."""
+        segs = sorted((shard, a, b, i, k) for i in ids for k, (shard, a, b, _dt, _shape)
+                      in enumerate(self._expert_ranges(L, i)))
+        runs: list[list] = []
+        for shard, a, b, i, k in segs:
+            r = runs[-1] if runs else None
+            if r is not None and r[0] == shard and r[2] == a and b - r[1] <= self.coalesce_bytes:
+                r[2] = b
+                r[3].append((i, k, a, b))
+            else:
+                runs.append([shard, a, b, [(i, k, a, b)]])
+        return runs
 
     # ---------------------------------------------------------------- loading
     def _load_global(self, embed_mode: str):
@@ -1338,18 +1432,28 @@ class V41Runtime:
         shapes = [(int(s[4][0]), int(np.prod(s[4][1:]))) for s in self._expert_ranges(L, 0)]
         self.store.allocate(L, n, shapes)
         reuse = reuse or {}
+        for i, parts in reuse.items():
+            self.store.put(L, i, list(parts))
+        runs = self._coalesced_runs(L, [i for i in range(n) if i not in reuse])
 
-        def one(i):
-            if i in reuse:
-                return i, list(reuse[i])
-            parts = []
-            for shard, a, b, _dt, shape in self._expert_ranges(L, i):
-                parts.append(torch.frombuffer(bytearray(self.src.read(shard, a, b)), dtype=torch.uint8).view(shape[0], -1))
-            return i, parts
+        def one(run):
+            shard, a, b, segs = run
+            raw = self.src.read(shard, a, b)
+            if len(raw) != b - a:
+                raise OSError(f"short read {shard} [{a}, {b}): {len(raw)} B")
+            return [(i, k, raw[s - a:e - a]) for i, k, s, e in segs]
 
+        pending: dict[int, dict[int, torch.Tensor]] = {}
         with cf.ThreadPoolExecutor(self.load_workers) as ex:
-            for i, parts in ex.map(one, range(n)):
-                self.store.put(L, i, parts)
+            for got in ex.map(one, runs):
+                for i, k, data in got:
+                    pending.setdefault(i, {})[k] = torch.frombuffer(bytearray(data), dtype=torch.uint8).view(
+                        shapes[k][0], -1)
+                    if len(pending[i]) == len(shapes):
+                        got_i = pending.pop(i)
+                        self.store.put(L, i, [got_i[j] for j in range(len(shapes))])
+        assert not pending, sorted(pending)
+        self.load_stats["expert_requests"] = self.load_stats.get("expert_requests", 0) + len(runs)
         self.load_stats["experts_s"] += time.time() - t0
         self.load_stats["expert_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
 
@@ -1453,18 +1557,9 @@ class V41Runtime:
         t_start = time.time()
 
         def snap():
-            n = self.reader.snapshot().get("engram", {"bytes": 0, "requests": 0, "seconds": 0.0})
-            e = dict(self.engram.stats) if self.engram is not None else {}
-            x = dict(getattr(self.store, "stats", {}))
-            return n, e, x
+            return _stats_snap(self)
 
-        def delta(s0, s1):
-            n0, e0, x0 = s0
-            n1, e1, x1 = s1
-            d = {f"net_{k}": n1.get(k, 0) - n0.get(k, 0) for k in ("bytes", "requests", "seconds")}
-            d.update({f"engram_{k}": e1.get(k, 0) - e0.get(k, 0) for k in e1})
-            d.update({f"expert_{k}": x1.get(k, 0) - x0.get(k, 0) for k in x1})
-            return d
+        delta = _stats_delta
 
         s0 = snap()
         self._sync()
@@ -1495,17 +1590,23 @@ class V41Runtime:
 
 
 def _stats_snap(rt: V41Runtime):
-    n = rt.reader.snapshot().get("engram", {"bytes": 0, "requests": 0, "seconds": 0.0})
+    snap = rt.reader.snapshot()
+    n = dict(snap.get("engram", {"bytes": 0, "requests": 0, "seconds": 0.0}))
+    for cat in ("backoff", "throttle"):  # network waits (any category), reported apart from compute
+        n[f"{cat}_waits"] = snap.get(cat, {}).get("requests", 0)
+        n[f"{cat}_wall_s"] = snap.get(cat, {}).get("wall_s", 0.0)
     e = dict(rt.engram.stats) if rt.engram is not None else {}
     x = dict(getattr(rt.store, "stats", {}))
     return n, e, x
 
 
 def _stats_delta(s0, s1) -> dict:
-    """Network (Engram category: bytes, requests, request-seconds), Engram cache and expert-store deltas."""
+    """Network (Engram category: bytes, requests, request-seconds; backoff/throttle waits of any category: count
+    and wall seconds), Engram cache and expert-store deltas."""
     n0, e0, x0 = s0
     n1, e1, x1 = s1
-    d = {f"net_{k}": n1.get(k, 0) - n0.get(k, 0) for k in ("bytes", "requests", "seconds")}
+    d = {f"net_{k}": n1.get(k, 0) - n0.get(k, 0) for k in ("bytes", "requests", "seconds", "backoff_waits",
+                                                            "backoff_wall_s", "throttle_waits", "throttle_wall_s")}
     d.update({f"engram_{k}": e1.get(k, 0) - e0.get(k, 0) for k in e1})
     d.update({f"expert_{k}": x1.get(k, 0) - x0.get(k, 0) for k in x1})
     return d
