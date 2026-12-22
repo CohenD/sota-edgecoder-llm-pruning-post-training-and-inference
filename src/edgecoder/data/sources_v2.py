@@ -59,6 +59,19 @@ _SWE_BENCH_VERIFIED_NAMES = frozenset(r.split("/", 1)[1] for r in SWE_BENCH_VERI
 
 
 # ---- repository keys and splits -----------------------------------------------------------------------------
+# SWE-smith instance id: ``owner__name.<8-hex commit>[.<suffix>]``. The name itself may contain dots
+# (``pdfminer__pdfminer.six.<commit>``), so the base ends right before the commit hash, not at the first dot.
+_SMITH_INSTANCE = re.compile(r"^(?P<base>[^/]+?__[^/]+?)\.[0-9a-f]{8}(?:\..*)?$")
+
+# The same project under two names (renamed or moved repositories whose name also changed). Keys are ``repo_key``
+# values, values are the split unit they join, so both names always land on the same side of the split.
+SPLIT_ALIASES: dict[str, str] = {
+    "aws-cloudformation/cfn-lint": "cfn-python-lint",
+    "qiskit/qiskit": "qiskit-terra",
+    "kubernetes-client/python": "client-python",  # formerly kubernetes-incubator/client-python
+}
+
+
 def repo_key(name: str) -> str:
     """Normalise a repository reference to lowercase ``owner/name``.
 
@@ -68,7 +81,8 @@ def repo_key(name: str) -> str:
     """
     s = name.strip()
     if "/" not in s:
-        s = s.split(".", 1)[0] if "__" in s.split(".", 1)[0] else s
+        m = _SMITH_INSTANCE.match(s)
+        s = m.group("base") if m else s
         owner, sep, repo = s.partition("__")
         if not sep:
             raise ValueError(f"not a repository reference: {name!r}")
@@ -81,9 +95,11 @@ def split_key(repo: str) -> str:
 
     GitHub transfers and renames change the owner (e.g. ``pipxproject/pipx`` -> ``pypa/pipx``), and datasets record
     whichever name was current. Keying on the name alone keeps both forms on one side. Unrelated repositories that
-    share a name are merged into one unit, which only makes the split more conservative.
+    share a name are merged into one unit, which only makes the split more conservative. Renames that also changed
+    the name are joined through ``SPLIT_ALIASES``.
     """
-    return repo_key(repo).split("/", 1)[1]
+    key = repo_key(repo)
+    return SPLIT_ALIASES.get(key, key.split("/", 1)[1])
 
 
 def _pinned_eval_names() -> frozenset[str]:

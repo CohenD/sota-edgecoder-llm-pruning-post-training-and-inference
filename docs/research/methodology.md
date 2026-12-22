@@ -14,9 +14,21 @@ count, threads and GPU. Each experiment's README must add:
   null results.
 
 ## 2. Data separation
-- Documents are assigned to splits by a salted SHA-1 of the document text
-  (`edgecoder.data.sources.doc_split`), so the split is stable across runs and machines.
-  Today the split is two-way: `calib` / `eval`.
+- Splits are two-way (`calib` / `eval`), assigned by a salted SHA-1, so they are stable across runs
+  and machines.
+- **Code and agentic data split by repository** (`edgecoder.data.sources_v2.repo_split`), never by
+  file or chunk, so no repository contributes to both sides. The unit is the repository name
+  without its owner (owner transfers keep one unit); renames that also changed the name are joined
+  through `SPLIT_ALIASES`. Evaluation-only benchmark repositories are always `eval`.
+- **Prose splits by document (article), not by chunk.** The older chunk-hash split
+  (`edgecoder.data.sources.doc_split` over fixed-size chunks) can put sections of one article on
+  both sides; n-gram overlap checks do not detect that.
+- **Unit of analysis = the cluster.** Draw at most one evaluation window per repository (or
+  article); if a design needs several, analyse cluster means or a cluster bootstrap. With 12 or
+  fewer clusters, report an exact sign-flip test alongside the t-interval, and pre-register a
+  tail endpoint (e.g. windows worse than a threshold) next to the mean.
+- Reusing evaluation windows across experiments is declared in the pre-registration; a reuse is
+  not an independent replication.
 - Expert keep-sets, router calibration, thresholds and any tuned hyperparameter use **calib**
   only. Screening uses **eval**. Claims use external benchmarks the screening never touched
   (e.g. EvalPlus, SWE-bench), or a third held-out split that is added before any selection

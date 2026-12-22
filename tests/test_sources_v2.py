@@ -355,3 +355,18 @@ def test_benchmark_repositories_are_excluded_by_name():
     assert s2.is_benchmark_repo("pallets/flask")
     assert s2.is_benchmark_repo("a-fork/flask")
     assert not s2.is_benchmark_repo("pallets/click-extra")
+
+
+def test_repo_key_keeps_dotted_swe_smith_names():
+    assert s2.repo_key("pdfminer__pdfminer.six.1a8bd2f7.lm_rewrite__abc") == "pdfminer/pdfminer.six"
+    assert s2.repo_key("pdfminer__pdfminer.six.1a8bd2f7") == "pdfminer/pdfminer.six"
+    assert s2.repo_key("pdfminer/pdfminer.six") == "pdfminer/pdfminer.six"
+
+
+def test_split_aliases_join_renamed_projects():
+    assert s2.split_key("aws-cloudformation/cfn-lint") == s2.split_key("awslabs/cfn-python-lint")
+    assert s2.split_key("Qiskit/qiskit") == s2.split_key("Qiskit/qiskit-terra")
+    assert s2.split_key("kubernetes-client/python") == s2.split_key("kubernetes-incubator/client-python")
+    assert s2.split_key("exercism/python") == "python"  # aliases are per repository, not per bare name
+    for a, unit in s2.SPLIT_ALIASES.items():
+        assert s2.repo_split(a) == s2.repo_split(f"someowner/{unit}")
