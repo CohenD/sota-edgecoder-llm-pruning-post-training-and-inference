@@ -412,19 +412,108 @@ T4_LIKE = [
 @pytest.mark.parametrize("opts", T4_LIKE)
 def test_no_unplaced_tensor_factories_in_runtime_under_forward_device(tiny, tmp_path, monkeypatch, opts):
     """Every tensor factory call in runtime_v41.py that runs under forward()'s device context names its device:
-    prefill, decode, a padded batched decode and a swap. Reference-code sites are device-intended by design (the
+    prefill, decode, a padded batched decode with DSpark drafting, and a swap. Reference-code sites are device-intended by design (the
     reference runs under a CUDA default device) and are listed, not failed."""
     c = tiny[0]
     kw = opts(tmp_path)
     rt = _rt(tiny, keep=None if kw.get("expert_mode") == "lazy" else _keep(c), max_batch=2, **kw)
+    rt.load_dspark()  # the draft runs under the same device context
     g = UnplacedFactoryGuard(monkeypatch)
     ids = torch.tensor([[0, *list(range(400, 430))]])
     lg = rt.forward(ids, 0)
     rt.forward(lg.argmax(-1, keepdim=True), ids.shape[1])
-    R.generate_batch(rt, [[0, *list(range(500, 520))], [0, *list(range(600, 617))]], 4)
+    R.generate_batch(rt, [[0, *list(range(500, 520))], [0, *list(range(600, 617))]], 4, dspark=True)
     if kw.get("expert_mode") != "lazy":
         rt.swap_keep(P.KeepSpec.from_lists({str(L): [0, 2, 3, 5, 7, 9] for L in range(c.n_layers)}))
         rt.forward(ids, 0)
     print("reference sites:", g.reference())
     assert g.sites, "the guard saw no factory call at all: is forward() still using _device_ctx?"
     assert not g.ours(), g.ours()
+
+
+# ---------------------------------------------------------------------------- DSpark draft head
+
+
+def test_dspark_draft_shapes_routing_and_ring(tiny):
+    """load_dspark builds every mtp stage with its own expert count and top-k; draft() seeds the rings at prefill
+    and drafts a block per decode step (reference self-test order, inference/model.py:L1306-L1312)."""
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c))
+    rt.load_dspark()
+    assert len(rt.mtp) == c.n_mtp
+    for s, blk in enumerate(rt.mtp):
+        assert blk.ffn.n_experts == c.dspark_experts and blk.ffn.topk == c.dspark_top_k, s
+        assert blk.attn.compress_ratio == 0
+    ids = torch.tensor([[0, *list(range(300, 340))]])
+    lg = rt.forward(ids, 0)
+    assert rt.main_hidden.shape == (1, ids.shape[1], c.hidden * len(c.dspark_targets))
+    nxt = lg.argmax(-1)
+    assert rt.draft(nxt, 0) is None
+    out, logits, conf = rt.draft(nxt, ids.shape[1] - 1, rt.main_hidden[:, -1:])
+    B = rt.args.dspark_block_size
+    assert out.shape == (1, B + 1) and int(out[0, 0]) == int(nxt[0])
+    assert logits.shape == (1, B, c.vocab_size) and conf.shape == (1, B) and bool(torch.isfinite(conf).all())
+    assert torch.equal(out[0, 1:], logits[0].argmax(-1))  # greedy: sample() at temperature 0 is argmax
+    lg2 = rt.forward(nxt[:, None], ids.shape[1])
+    assert rt.main_hidden.shape[1] == 1
+    out2, _, _ = rt.draft(lg2.argmax(-1), ids.shape[1])
+    assert out2.shape == (1, B + 1)
+
+
+def test_dspark_drafting_is_lossless(tiny):
+    """Greedy decoding with the draft head running after every step gives exactly the tokens and logits of plain
+    greedy decoding (padded batch of two prompts): the drafts never feed back into the main model."""
+    c = tiny[0]
+    prompts = [[0, *list(range(500, 530))], [0, *list(range(700, 718))]]  # 31 and 19 tokens: one group, pad 12
+    plain = R.generate_batch(_rt(tiny, keep=_keep(c), max_batch=2), prompts, 12)
+    rt = _rt(tiny, keep=_keep(c), max_batch=2)
+    rt.load_dspark()
+    g0 = R.generate_batch(rt, prompts, 12)
+    g1 = R.generate_batch(rt, prompts, 12, dspark=True)
+    for r_plain, r0, r1 in zip(plain["rows"], g0["rows"], g1["rows"], strict=True):
+        assert r1["tokens"] == r0["tokens"] == r_plain["tokens"]
+        assert [s["top_logits"] for s in r1["steps"]] == [s["top_logits"] for s in r_plain["steps"]]
+        d = r1["dspark"]
+        assert len(d["drafts"]) == len(r1["tokens"]) and all(len(x) == 5 for x in d["drafts"])
+        assert d["main_forwards_spec"] <= d["main_forwards_plain"]
+    assert len(g1["groups"]) == 1 and g1["groups"][0]["pad"] == [0, 12]
+    assert len(g1["groups"][0]["dspark_steps"]) == len(g1["groups"][0]["steps"])
+
+
+def test_dspark_ring_mask_hides_pad_positions(tiny):
+    """In a left-padded batch the draft must not see the pad positions in its ring: overwriting those ring slots
+    with garbage leaves every row's draft bitwise unchanged (same shapes, so no numerics difference)."""
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c), max_batch=2)
+    rt.load_dspark()
+    long, short = [0, *list(range(800, 830))], [0, *list(range(900, 913))]
+    pad = len(long) - len(short)
+    ids = torch.tensor([long, [2] * pad + short])
+    R.PAD_STATE["pad"] = torch.tensor([0, pad])
+    try:
+        lg = rt.forward(ids, 0)
+        nxt = lg.argmax(-1)
+        mh = rt.main_hidden
+        rt.draft(nxt, 0, mh)
+        rings = [blk.attn.window_kv_cache.clone() for blk in rt.mtp]
+        ref = rt.draft(nxt, ids.shape[1] - 1, mh[:, -1:])
+        win, sp = rt.args.window_size, ids.shape[1] - 1
+        pad_slots = [j for j in range(win) if sp - (sp - j) % win < pad]  # ring slots holding row 1's pads
+        assert pad_slots, "test needs pad positions inside the ring"
+        for blk, ring in zip(rt.mtp, rings, strict=True):
+            blk.attn.window_kv_cache.copy_(ring)
+            blk.attn.window_kv_cache[1, pad_slots] = 1e4
+        got = rt.draft(nxt, sp, mh[:, -1:])
+        R.PAD_STATE["pad"] = None  # control: without the mask the garbage does reach row 1's draft
+        for blk, ring in zip(rt.mtp, rings, strict=True):
+            blk.attn.window_kv_cache.copy_(ring)
+        ref_nomask = rt.draft(nxt, sp, mh[:, -1:])
+        for blk, ring in zip(rt.mtp, rings, strict=True):
+            blk.attn.window_kv_cache.copy_(ring)
+            blk.attn.window_kv_cache[1, pad_slots] = 1e4
+        got_nomask = rt.draft(nxt, sp, mh[:, -1:])
+    finally:
+        R.PAD_STATE["pad"] = None
+    for x, y in zip(ref, got, strict=True):
+        assert torch.equal(x, y)
+    assert not torch.equal(ref_nomask[1][1], got_nomask[1][1])

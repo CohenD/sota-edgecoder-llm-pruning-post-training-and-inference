@@ -411,11 +411,26 @@ def _attn_ctx_hook(module, args):
     PAD_STATE["ctx"] = (module.compress_ratio, int(args[1]), int(args[0].size(1)), module.window_size)
 
 
+def _dspark_ctx_hook(module, args):
+    """DSparkAttention.forward(x, start_pos, main_x): its KV is [ring of main-model positions ; draft block]."""
+    PAD_STATE["ctx"] = ("dspark", int(args[1]), module.window_size)
+
+
 def mask_pad_indices(topk_idxs: torch.Tensor, n_kv: int, pad: torch.Tensor, ctx) -> torch.Tensor:
     """Set to -1 every index that refers to a pad position of its row. Window part: indices < offset (prefill:
     absolute position; decode: ring slot of the window cache). Compressed part: group c covers positions
     [c*ratio, (c+1)*ratio); it is a pad group when (c+1)*ratio <= pad (pads are a multiple of every ratio, so no
-    group mixes pad and real tokens)."""
+    group mixes pad and real tokens).
+
+    DSpark decode (ctx ``("dspark", start_pos, window)``, inference/model.py:L1022-L1031, L1066-L1068): indices
+    below ``window`` are ring slots, slot j holding main position ``sp - (sp - j) mod window`` (slot sp % window
+    was just written); a slot is masked when that position is a pad. The draft-block slots are never pads."""
+    if ctx[0] == "dspark":
+        _, sp, win = ctx
+        idx = topk_idxs.long()
+        pb = pad.to(idx.device).view(-1, 1, 1)
+        bad = (idx >= 0) & (idx < win) & (sp - torch.remainder(sp - idx, win) < pb)
+        return torch.where(bad, torch.full_like(topk_idxs, -1), topk_idxs)
     ratio, sp, seqlen, win = ctx
     n_comp = (sp + seqlen) // ratio if ratio else 0
     off = n_kv - n_comp
@@ -1198,6 +1213,17 @@ class EngramRowsEmbedding(nn.Module):
 # ============================================================================ the runtime
 
 
+class _DraftHead:
+    """The shared LM head as ``DSparkBlock.forward_head`` calls it: ``head(x, full_logits=True)`` (ParallelHead,
+    inference/model.py:L999-L1019), through the runtime's chunked bf16-upcast head."""
+
+    def __init__(self, rt: V41Runtime):
+        self.rt = rt
+
+    def __call__(self, x: torch.Tensor, full_logits: bool = False) -> torch.Tensor:
+        return self.rt.head_logits(x if full_logits else x[:, -1])
+
+
 class _Embed(nn.Module):
     """Token embedding, either resident or row-by-row from the Hub (CPU tests)."""
 
@@ -1279,6 +1305,7 @@ class V41Runtime:
         self.blocks: dict[int, nn.Module] = {}
         self.capture_dspark = False
         self.main_hidden: torch.Tensor | None = None
+        self.mtp: list[nn.Module] = []  # DSpark stages, built by load_dspark()
         self.load_stats = {"spine_s": 0.0, "experts_s": 0.0, "spine_bytes_fetched": 0, "expert_bytes_fetched": 0}
         self._freqs: dict = {}
         self._share = share_spine_with
@@ -1322,15 +1349,22 @@ class V41Runtime:
         with cf.ThreadPoolExecutor(min(self.load_workers, max(1, len(names)))) as ex:
             return dict(zip(names, ex.map(self._read, names), strict=True))
 
+    def _prefix(self, L: int) -> str:
+        """Checkpoint prefix of block L: backbone ``layers.L``; DSpark stage s is block ``n_layers + s`` (as in the
+        reference, inference/model.py:L1210-L1216) stored under ``mtp.s``."""
+        n = self.args.n_layers
+        return f"mtp.{L - n}" if n <= L else f"layers.{L}"
+
     def _expert_names(self, L: int, i: int) -> list[str]:
-        return [f"layers.{L}.ffn.experts.{i}.{w}.{k}" for w in EXPERT_PARTS for k in ("weight", "scale")]
+        return [f"{self._prefix(L)}.ffn.experts.{i}.{w}.{k}" for w in EXPERT_PARTS for k in ("weight", "scale")]
 
     def _expert_ranges(self, L: int, i: int):
         out = []
         for n in self._expert_names(L, i):
             if self.bp is not None:
                 t = self.bp.tensor(n)
-                assert t.kind == "expert", (n, t.kind)
+                # backbone experts are planned per keep-set; unpruned DSpark experts are plain copies
+                assert t.kind == "expert" or (t.kind == "copy" and n.startswith("mtp.")), (n, t.kind)
                 out.append((t.src_shard, t.src_start, t.src_end, t.dtype, t.shape))
             else:
                 shard = self.src.weight_map()[n]
@@ -1521,6 +1555,59 @@ class V41Runtime:
         self.load_stats["experts_s"] += time.time() - t0
         self.load_stats["expert_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
 
+    # ---------------------------------------------------------------- DSpark draft head (mtp.*)
+    def load_dspark(self):
+        """Build the DSpark draft head as the reference does (Transformer.__init__, inference/model.py:L1210-L1216):
+        reference ``DSparkBlock`` stages ``mtp.0 .. mtp.{S-1}`` (window-only attention, hc mixing, stage 0's
+        main_proj / main_norm, the last stage's norm, Markov and confidence heads), each with its own routed experts
+        (128, top-3 at 1214; ``get_moe_config``, L142-L149) in a :class:`PackedMoE` over the same expert store under
+        block id ``n_layers + s``. Embedding and LM head are shared with the backbone. Drafting is greedy:
+        temperature 0 makes the reference ``sample()`` an argmax (L1288-L1291). Turns on the capture of the target
+        layers' block inputs (``main_hidden``, L1265-L1269)."""
+        import dataclasses
+        a = self.args
+        assert a.dspark_block_size and a.n_mtp_layers, "this checkpoint has no DSpark draft head"
+        self.dspark_args = dataclasses.replace(a, temperature=0.0)
+        self.mtp = [self._load_dspark_stage(s) for s in range(a.n_mtp_layers)]
+        self.capture_dspark = True
+
+    def _load_dspark_stage(self, s: int):
+        import dataclasses
+        M, a, dev = self.M, self.dspark_args, self.device
+        L = a.n_layers + s
+        pre = self._prefix(L) + "."
+        t0 = time.time()
+        b0 = self.reader.snapshot().get("weights", {}).get("bytes", 0)
+        with torch.device("meta"):
+            blk = M.DSparkBlock(L, a)
+        blk.ffn.experts = nn.ModuleList()
+        want = [pre + n for n, _ in blk.named_parameters() if self.has(pre + n)]
+        for c in list(want):
+            if c.endswith(".weight") and self.has(c[:-6] + "scale") and c[:-6] + "scale" not in want:
+                want.append(c[:-6] + "scale")
+        data = self.fetch(want)
+        self._materialize(blk, data, prefix=pre)
+        del data
+        at = blk.attn
+        assert at.compress_ratio == 0 and at.compressor is None and at.indexer is None
+        at.freqs_cis = self._freqs_cis(False)  # ratio 0: plain RoPE, no YaRN (L681-L688)
+        at.window_kv_cache = torch.zeros(a.max_batch_size, a.window_size, a.head_dim, device=dev)
+        at.register_forward_pre_hook(_dspark_ctx_hook)
+        blk.embed = self.embed
+        blk.head = _DraftHead(self)
+        n_routed, k = a.get_moe_config(L)
+        assert blk.ffn.gate.weight.shape[0] == n_routed
+        blk.ffn = PackedMoE(M, dataclasses.replace(a, n_activated_experts=k), L, blk.ffn.gate.weight,
+                            blk.ffn.gate.bias, blk.ffn.shared_experts, self.store, allowed=None,
+                            tiebreak=self.tiebreak, gate_gemm=self.gate_gemm, expert_ids=None, group=self.expert_group)
+        left = [n for n, t in list(blk.named_parameters()) + list(blk.named_buffers()) if t.is_meta and "_ex." not in n]
+        assert not left, left
+        self.load_stats["spine_s"] += time.time() - t0
+        self.load_stats["spine_bytes_fetched"] += self.reader.snapshot().get("weights", {}).get("bytes", 0) - b0
+        if isinstance(self.store, ResidentExpertStore):
+            self._load_experts(L, n_routed)
+        return blk
+
     def swap_keep(self, new_keep: P.KeepSpec):
         """Switch a resident pruned model to another expert-subset: re-plan, re-slice the gate, reuse experts that
         both sets keep (already on the device), fetch the others. The spine is untouched."""
@@ -1608,11 +1695,29 @@ class V41Runtime:
             self.main_hidden = torch.cat(hid, dim=-1) if hid else None
             return self.head_logits(x)
 
-    def draft(self, *a, **k):
-        """DSpark draft/verify hook. Not implemented: mtp.* weights are not loaded. The reference draft forward is
-        Transformer.forward_spec (inference/model.py:L1277-L1285), fed by ``self.main_hidden`` (target layers
-        37-39, captured when ``capture_dspark`` is set)."""
-        raise NotImplementedError("DSpark draft/verify is not implemented in this runtime")
+    @torch.inference_mode()
+    def draft(self, token_ids: torch.Tensor, start_pos: int, main_hidden: torch.Tensor | None = None):
+        """One DSpark pass, ``Transformer.forward_spec`` (inference/model.py:L1277-L1285), greedy.
+
+        ``main_hidden``: the target layers' block inputs averaged over the hc copies (default: what the last
+        forward() captured). ``start_pos == 0``: seeds every stage's window ring from all S positions of
+        ``main_hidden`` (the prompt) and returns None. Else ``main_hidden`` is [B, 1, .] for main position
+        ``start_pos``: its KV goes into ring slot ``start_pos % window`` and the block after ``token_ids`` (the main
+        model's next token, position start_pos + 1) is drafted. Returns (ids [B, block + 1] with ids[:, 0] =
+        token_ids, so ids[:, i] is the draft for position start_pos + 1 + i; logits [B, block, V] incl. the Markov
+        bias; confidence [B, block], raw head output)."""
+        assert self.mtp, "call load_dspark() first"
+        mh = self.main_hidden if main_hidden is None else main_hidden
+        assert mh is not None, "no captured main_hidden: run forward() with the DSpark head loaded"
+        with self._device_ctx():
+            tid = token_ids.to(self.device, torch.long).view(-1)
+            h, main_x = self.mtp[0].forward_embed(mh.to(self.device), tid)
+            pre = self.M.make_identity_pre_mix(h, self.dspark_args.hc_mult)
+            for blk in self.mtp:
+                h, pre = blk(h, start_pos, pre, main_x)
+            if start_pos == 0:
+                return None
+            return self.mtp[-1].forward_head(h, pre, tid)
 
     def _sync(self):
         if self.device.type == "cuda":
@@ -1684,7 +1789,7 @@ def _stats_delta(s0, s1) -> dict:
 
 def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int, stop_ids: Iterable[int] = (1,),
                    pad_id: int = 2, topk_record: int = 5, time_limit_s: float | None = None,
-                   stop_fn=None, abort_fn=None) -> dict:
+                   stop_fn=None, abort_fn=None, dspark: bool = False) -> dict:
     """Greedy decode of several prompts at once (left-padded batch, one decode step for all rows).
 
     Exactness conditions (see :func:`mask_pad_indices`): every pad length is a multiple of 2 (the largest
@@ -1693,9 +1798,19 @@ def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int
     one. ``pad_id`` must be the Engram pad token (2), so n-grams reaching into the padding hash exactly like
     n-grams reaching before the sequence start. Rows that stop keep decoding (ignored) until all stop.
     ``stop_fn(prompt_index, tokens) -> bool``: optional extra stop rule per row (e.g. a closed code block).
-    Per step: wall time, active rows, and network / Engram-cache / expert-store deltas."""
+    Per step: wall time, active rows, and network / Engram-cache / expert-store deltas.
+
+    ``dspark``: also run the DSpark draft head (load_dspark()) after every main step, as the reference self-test
+    does (inference/model.py:L1306-L1312): the rings are seeded from the prompt, then the block after each new
+    token is drafted from the main position just computed. Drafts never feed back into the main model, so the
+    tokens are exactly those of plain greedy decoding (checked by a test); per row the drafts, the draft
+    confidences and :func:`dspark_acceptance` are returned, per group the draft time per step (``dspark_steps``,
+    not part of the main step time ``s``)."""
     stop = set(stop_ids)
     a = rt.args
+    if dspark:
+        assert rt.mtp, "dspark=True needs rt.load_dspark()"
+        block = rt.dspark_args.dspark_block_size
     groups: dict[int, list[int]] = {}
     for i, p in enumerate(prompts):
         groups.setdefault(len(p) % 2, []).append(i)
@@ -1721,6 +1836,10 @@ def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int
                       "prefill": _stats_delta(sg0, _stats_snap(rt)), "steps": []}
                 toks: list[list[int]] = [[] for _ in chunk]
                 recs: list[list] = [[] for _ in chunk]
+                drafts: list[list] = [[] for _ in chunk]
+                confs: list[list] = [[] for _ in chunk]
+                if dspark:
+                    gi["dspark_steps"] = []
                 done = [False] * len(chunk)
                 pos = L
                 for _ in range(new):
@@ -1736,6 +1855,21 @@ def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int
                     if abort_fn is not None and abort_fn(len(gi["steps"]), sum(x["s"] for x in gi["steps"]), new):
                         gi["aborted"] = True
                         break
+                    if dspark:  # draft the block after the token just chosen, from main position pos - 1
+                        d0 = time.time()
+                        t_in = torch.tensor(nxt)
+                        if pos == L:  # right after the prefill: seed the rings from the prompt, then draft
+                            mh = rt.main_hidden
+                            rt.draft(t_in, 0, mh)
+                            d_ids, _d_logits, d_conf = rt.draft(t_in, pos - 1, mh[:, -1:])
+                        else:
+                            d_ids, _d_logits, d_conf = rt.draft(t_in, pos - 1)
+                        rt._sync()
+                        d_ids, d_conf = d_ids[:, 1:].tolist(), d_conf.float().tolist()
+                        for j in range(len(chunk)):
+                            drafts[j].append(d_ids[j])
+                            confs[j].append(d_conf[j])
+                        gi["dspark_steps"].append({"pos": pos - 1, "s": time.time() - d0})
                     ss0 = _stats_snap(rt)
                     s0 = time.time()
                     logits = rt.forward(torch.tensor(nxt)[:, None], pos)
@@ -1747,11 +1881,50 @@ def generate_batch(rt: V41Runtime, prompts: list[list[int]], max_new_tokens: int
                 gi["wall_s"] = time.time() - t0
                 for j, i in enumerate(chunk):
                     out["rows"][i] = {"tokens": toks[j], "steps": recs[j], "prompt_len": len(prompts[i]), "pad": int(pad[j])}
+                    if dspark:
+                        out["rows"][i]["dspark"] = {"drafts": drafts[j][:len(toks[j])],
+                                                    "confidence": confs[j][:len(toks[j])],
+                                                    **dspark_acceptance(toks[j], drafts[j], block)}
                 out["groups"].append(gi)
             finally:
                 PAD_STATE["pad"] = None
     out["wall_s"] = time.time() - t_all
     return out
+
+
+def dspark_acceptance(tokens: list[int], drafts: list[list[int]], block: int = 5) -> dict:
+    """Exact greedy speculative acceptance of DSpark drafts against the main model's own greedy tokens.
+
+    ``drafts[j]`` is the block drafted right after ``tokens[j]`` was produced; it proposes ``tokens[j+1 : j+1+block]``.
+    Greedy verification accepts a drafted token iff it equals the main model's greedy token given the accepted
+    prefix, and greedy decoding does not depend on the drafts, so a speculative loop accepts exactly the longest
+    matching prefix (up to the numerics of a multi-token verify pass, which is not implemented).
+
+    Per draft step j: ``accept_len[j]`` (0..block) and ``verifiable[j]`` = min(block, tokens left after j).
+    Cycles of a speculative loop: start at j = 0 (the prefill's token); each iteration accepts ``accept_len[j]``,
+    the verifier adds one token of its own, and the next draft starts after the last emitted token. Reported:
+    ``cycles`` (accepted per iteration), ``tokens_per_iteration`` (mean accepted + 1 over iterations whose draft was
+    fully verifiable), ``main_forwards_spec`` vs ``main_forwards_plain`` (verify passes vs one-token steps for the
+    same tokens), and per draft slot i over every step: reached (slots < i all accepted, slot i verifiable) and
+    accepted counts."""
+    acc, ver = [], []
+    for j in range(min(len(drafts), len(tokens))):
+        avail = min(block, len(tokens) - 1 - j)
+        k = 0
+        while k < avail and drafts[j][k] == tokens[j + 1 + k]:
+            k += 1
+        acc.append(k)
+        ver.append(avail)
+    starts, j = [], 0
+    while j < len(acc) and ver[j] > 0:
+        starts.append(j)
+        j += acc[j] + 1
+    full = [acc[j] for j in starts if ver[j] == block]
+    return {"accept_len": acc, "verifiable": ver, "cycle_starts": starts, "cycles": [acc[j] for j in starts],
+            "tokens_per_iteration": (sum(full) / len(full) + 1) if full else None,
+            "main_forwards_spec": len(starts), "main_forwards_plain": max(0, len(tokens) - 1),
+            "slot_reached": [sum(1 for x, v in zip(acc, ver, strict=True) if x >= i and v > i) for i in range(block)],
+            "slot_accepted": [sum(1 for x in acc if x > i) for i in range(block)]}
 
 
 # ============================================================================ memory arithmetic

@@ -492,3 +492,30 @@ def test_act_q_equals_one_shot_qlinear_activation(monkeypatch):
         torch.bfloat16)
     xq, s = _act_quant_oneshot(X.clone(), 32, "ue8m0", False)
     assert torch.equal(R._act_q(X), (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(torch.bfloat16))
+
+
+def test_mask_pad_indices_dspark_ring():
+    """DSpark decode KV = [ring of `win` main positions ; draft block]. Slot j holds position sp - (sp - j) mod win."""
+    win, sp = 8, 10  # slots hold positions 8,9,10,3,4,5,6,7 (slot 2 was just written with position 10)
+    idx = torch.cat([torch.arange(win), win + torch.arange(5)]).int().view(1, 1, -1).expand(2, 5, -1)
+    out = R.mask_pad_indices(idx, win + 5, torch.tensor([0, 6]), ("dspark", sp, win))
+    assert torch.equal(out[0], idx[0])
+    pos = {j: sp - (sp - j) % win for j in range(win)}
+    want = [(-1 if j < win and pos[j] < 6 else j) for j in range(win + 5)]
+    assert out[1, 0].tolist() == want and out[1, 4].tolist() == want
+    assert want.count(-1) == 3  # positions 3, 4, 5
+
+
+def test_dspark_acceptance_cycles():
+    toks = [10, 11, 12, 13, 14, 15, 16, 17, 18]
+    drafts = [[11, 12, 99, 0, 0],   # step 0: accepts 2, next cycle starts at 3
+              [12, 13, 14, 15, 16],
+              [13, 14, 15, 16, 17],
+              [14, 15, 16, 17, 18],  # step 3: accepts all 5 -> next cycle at 9 (end)
+              [0] * 5, [0] * 5, [0] * 5, [0] * 5, [0] * 5]
+    a = R.dspark_acceptance(toks, drafts, 5)
+    assert a["accept_len"][:4] == [2, 5, 5, 5] and a["verifiable"] == [5, 5, 5, 5, 4, 3, 2, 1, 0]
+    assert a["cycle_starts"] == [0, 3] and a["cycles"] == [2, 5]
+    assert a["tokens_per_iteration"] == (2 + 5) / 2 + 1
+    assert a["main_forwards_spec"] == 2 and a["main_forwards_plain"] == 8
+    assert a["slot_reached"][0] == 8 and a["slot_accepted"][0] == 4 and a["slot_accepted"][4] == 3
