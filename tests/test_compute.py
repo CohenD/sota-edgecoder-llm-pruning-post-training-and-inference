@@ -160,6 +160,65 @@ def test_colab_recover_gives_up_on_stale_log(tmp_path, monkeypatch):
     assert "stale" in log.read_text() and log.read_text().count("still going") == 1
 
 
+class _FakeProc:
+    """Stands in for the keep-alive client: poll() returns None for `alive` calls, then `rc`."""
+
+    def __init__(self, alive, rc):
+        self.alive, self.rc, self.returncode, self.terminated = alive, rc, None, False
+
+    def poll(self):
+        if self.terminated:
+            return self.returncode
+        if self.alive > 0:
+            self.alive -= 1
+            return None
+        self.returncode = self.rc
+        return self.rc
+
+    def terminate(self):
+        self.terminated, self.returncode = True, -15
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        self.terminate()
+
+
+def test_colab_recover_keepalive_restarts_then_stops(tmp_path, monkeypatch):
+    p = ColabCLIProvider(ledger=ledger(tmp_path))
+    pull, _ = _puller(["[10:00:00 +1s] a\n[10:00:01 +2s] b\n[10:05:00 +300s] c\n"] * 3 +
+                      ["[10:00:00 +1s] a\n[10:00:01 +2s] b\n[10:09:00 +540s] exit 0\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    procs = [_FakeProc(alive=0, rc=1), _FakeProc(alive=0, rc=0), _FakeProc(alive=10**6, rc=0)]
+    started = []
+    monkeypatch.setattr(p, "_keepalive_start", lambda job_id, out: started.append(job_id) or procs[len(started) - 1])
+    log = _lost_log(tmp_path)
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/r.log", poll_s=0,
+                  keepalive=True)
+    assert p.recover(job, "t-1", log, 1, time.time()) == 0
+    text = log.read_text()
+    assert started == ["t-1"] * 3  # restarted after each exit (rc=1 dropped, rc=0 ran its pass)
+    assert "keep-alive client exited rc=1" in text and "keep-alive client exited rc=0" in text
+    assert procs[2].terminated  # the one still running when the job finished is stopped
+
+
+def test_colab_recover_keepalive_terminated_on_exit_and_off_by_default(tmp_path, monkeypatch):
+    p = ColabCLIProvider(ledger=ledger(tmp_path))
+    pull, _ = _puller(["[10:00:00 +1s] a\n[10:09:00 +540s] exit 3\n"])
+    monkeypatch.setattr(p, "_pull", pull)
+    live = _FakeProc(alive=10**6, rc=0)
+    started = []
+    monkeypatch.setattr(p, "_keepalive_start", lambda job_id, out: started.append(job_id) or live)
+    job = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/r.log", poll_s=0,
+                  keepalive=True)
+    assert p.recover(job, "t-1", _lost_log(tmp_path), 1, time.time()) == 3
+    assert started == ["t-1"] and live.terminated
+    started.clear()
+    job_off = JobSpec("t", tmp_path / "j.py", accelerator="T4", max_hours=1.0, reattach_log="/r.log", poll_s=0)
+    assert p.recover(job_off, "t-1", _lost_log(tmp_path), 1, time.time()) == 3 and started == []
+
+
 def test_launch_recovers_after_lost_connection(tmp_path, monkeypatch):
     led = ledger(tmp_path)
     p = ColabCLIProvider(ledger=led, log_dir=tmp_path / "jobs")

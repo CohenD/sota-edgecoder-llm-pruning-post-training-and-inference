@@ -32,6 +32,8 @@ def main() -> int:
     ap.add_argument("--high-mem", action="store_true", help="colab: request a high-RAM VM")
     ap.add_argument("--reattach-log", help="colab: remote log to follow if the client connection drops "
                     "(the job's last line must match '] exit <rc>')")
+    ap.add_argument("--no-keepalive", action="store_true", help="colab: with --reattach-log, do not attach a second "
+                    "kernel client while following the remote log")
     ap.add_argument("--go", action="store_true", help="actually launch (default: dry run)")
     ap.add_argument("job_args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
@@ -41,7 +43,8 @@ def main() -> int:
     kw = {"auth": a.auth} if a.provider == "colab" else {}
     provider = PROVIDERS[a.provider](**kw)
     job = JobSpec(a.name, Path(a.script), accelerator=a.accelerator, max_hours=a.max_hours, args=args,
-                  artifacts=a.artifact, high_mem=a.high_mem, reattach_log=a.reattach_log)
+                  artifacts=a.artifact, high_mem=a.high_mem, reattach_log=a.reattach_log,
+                  keepalive=bool(a.reattach_log) and not a.no_keepalive)
     res = provider.launch(job, dry_run=not a.go)
     if a.go:
         print(json.dumps({"job_id": res.job_id, "returncode": res.returncode, "hours": res.wall_hours,

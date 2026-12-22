@@ -46,6 +46,9 @@ class JobSpec:
     reattach_log: str | None = None
     done_pattern: str = r"\] exit (-?\d+)\s*$"
     poll_s: float = 60.0
+    # While following the remote log, keep a second kernel client attached (provider-specific; see
+    # ColabCLIProvider.recover). Off by default: it starts a real client process.
+    keepalive: bool = False
 
     def __post_init__(self):
         self.script = Path(self.script)
@@ -196,6 +199,20 @@ class ColabCLIProvider(Provider):
             return False
         return r.returncode == 0
 
+    KEEPALIVE_MAX_STARTS = 30
+
+    def _keepalive_start(self, job_id: str, out: Path) -> subprocess.Popen:
+        """A second kernel client: `colab exec` queues `pass` behind the job's running cell (its setup call waits with no
+        limit), so it stays connected until that cell ends, then runs `pass` and exits 0. It ignores the job's output.
+        Why: on 2026-12-22 a runtime whose only client dropped (websocket reset) was gone ~21 min later, while the
+        log downloads (plain HTTPS) kept working until then. Whether a connected client prevents that is unverified."""
+        with out.open("a") as f:
+            p = subprocess.Popen([*self._base(), "exec", "--session", job_id, "--timeout", "0"], stdin=subprocess.PIPE,
+                                 stdout=f, stderr=subprocess.STDOUT, text=True)
+        p.stdin.write("pass\n")
+        p.stdin.close()
+        return p
+
     def recover(self, job, job_id, log, rc, t0):
         """After a lost connection, follow the job through its remote log instead of tearing the VM down."""
         log = Path(log)
@@ -213,34 +230,64 @@ class ColabCLIProvider(Provider):
                 f.write(f"[edgecoder] {time.strftime('%H:%M:%S', time.gmtime())} {msg}\n")
 
         note(f"client connection lost (rc={rc}); following remote log {job.reattach_log}")
-        while time.time() < deadline:
-            if not self._pull(job_id, job.reattach_log, tmp):
-                fails += 1
-                if fails >= 5:
-                    note("remote log unavailable 5 times in a row: giving up")
+        ka = {"proc": None, "starts": 0}
+
+        def keepalive():  # (re)start the second client whenever it is not running, up to KEEPALIVE_MAX_STARTS
+            if not job.keepalive:
+                return
+            p = ka["proc"]
+            if p is not None and p.poll() is None:
+                return
+            if p is not None:  # rc 0: its `pass` ran (job cell ended, or it attached to a fresh kernel); else dropped
+                note(f"keep-alive client exited rc={p.returncode}")
+            if ka["starts"] >= self.KEEPALIVE_MAX_STARTS:
+                return
+            ka["starts"] += 1
+            try:
+                ka["proc"] = self._keepalive_start(job_id, log.with_name(log.name + ".keepalive"))
+                note(f"keep-alive client started ({ka['starts']})")
+            except OSError as e:
+                ka["proc"] = None
+                note(f"keep-alive client failed to start: {e}")
+
+        try:
+            while time.time() < deadline:
+                keepalive()
+                if not self._pull(job_id, job.reattach_log, tmp):
+                    fails += 1
+                    if fails >= 5:
+                        note("remote log unavailable 5 times in a row: giving up")
+                        break
+                    time.sleep(job.poll_s)
+                    continue
+                fails = 0
+                lines = tmp.read_text(errors="ignore").splitlines()
+                if start is None:  # skip what the client already streamed before the drop
+                    start = max((i + 1 for i, ln in enumerate(lines) if ln in known), default=0)
+                if len(lines) > start:
+                    with log.open("a") as f:
+                        f.write("\n".join(lines[start:]) + "\n")
+                    start, last_growth = len(lines), time.time()
+                for ln in reversed(lines):
+                    m = done.search(ln)
+                    if m:
+                        note(f"remote job finished: exit {m.group(1)}")
+                        return int(m.group(1))
+                if time.time() - last_growth > job.idle_timeout_s:
+                    note(f"remote log stale for {job.idle_timeout_s:.0f} s: giving up")
                     break
                 time.sleep(job.poll_s)
-                continue
-            fails = 0
-            lines = tmp.read_text(errors="ignore").splitlines()
-            if start is None:  # skip what the client already streamed before the drop
-                start = max((i + 1 for i, ln in enumerate(lines) if ln in known), default=0)
-            if len(lines) > start:
-                with log.open("a") as f:
-                    f.write("\n".join(lines[start:]) + "\n")
-                start, last_growth = len(lines), time.time()
-            for ln in reversed(lines):
-                m = done.search(ln)
-                if m:
-                    note(f"remote job finished: exit {m.group(1)}")
-                    return int(m.group(1))
-            if time.time() - last_growth > job.idle_timeout_s:
-                note(f"remote log stale for {job.idle_timeout_s:.0f} s: giving up")
-                break
-            time.sleep(job.poll_s)
-        else:
-            note("wall-clock cap near: giving up")
-        return rc
+            else:
+                note("wall-clock cap near: giving up")
+            return rc
+        finally:
+            p = ka["proc"]
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    p.kill()
 
     def fetch(self, job, job_id, dest):
         got = []
