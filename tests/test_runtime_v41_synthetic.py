@@ -89,8 +89,8 @@ def tiny(tmp_path_factory):
 def _rt(tiny, **kw):
     _c, d, tok, src = tiny
     torch.manual_seed(0)
-    return R.V41Runtime(str(d), tok, src, LocalReader(src), max_seq_len=256, gate_gemm="rowdot", log=lambda *a: None,
-                        **kw)
+    kw.setdefault("gate_gemm", "rowdot")
+    return R.V41Runtime(str(d), tok, src, LocalReader(src), max_seq_len=256, log=lambda *a: None, **kw)
 
 
 def _keep(c):
@@ -175,6 +175,23 @@ def test_grouped_experts_close_to_reference_loop(tiny):
     a, b = r0.forward(ids, 0, full_logits=True), r1.forward(ids, 0, full_logits=True)
     assert float((a - b).abs().max()) < 0.05 * float(a.abs().max())
     assert torch.equal(a.argmax(-1), b.argmax(-1)) or float((a.argmax(-1) == b.argmax(-1)).float().mean()) > 0.9
+
+
+def test_grouped_token_chunking_close_to_unchunked(tiny):
+    """Splitting a prefill's MoE dispatch into token chunks changes only GEMM shapes (same routing, same
+    per-row quantisation, same per-token accumulation order)."""
+    c = tiny[0]
+    ids = torch.tensor([[0, *list(range(3000, 3060))]])
+    old = R.PackedMoE.token_chunk
+    try:
+        R.PackedMoE.token_chunk = 0
+        a = _rt(tiny, keep=_keep(c), expert_group=4).forward(ids, 0, full_logits=True)
+        R.PackedMoE.token_chunk = 7
+        b = _rt(tiny, keep=_keep(c), expert_group=4).forward(ids, 0, full_logits=True)
+    finally:
+        R.PackedMoE.token_chunk = old
+    assert float((a - b).abs().max()) < 0.02 * float(a.abs().max())
+    assert float((a.argmax(-1) == b.argmax(-1)).float().mean()) > 0.95
 
 
 def test_engram_local_scales_equal_remote(tiny):
@@ -310,3 +327,104 @@ def test_coalesced_expert_loading_is_bytewise_identical(tiny):
     for L in range(c.n_layers):
         for a, b in zip(r1.store.layers[L], fresh.store.layers[L], strict=True):
             assert torch.equal(a, b)
+
+
+# ---------------------------------------------------------------------------- device-placement audit
+
+
+class UnplacedFactoryGuard:
+    """Records tensor factory calls (torch.tensor/empty/zeros/arange/...) that name no ``device=`` while forward()'s
+    default-device context is active on the calling thread. On a GPU such a tensor lands on the GPU whatever the code
+    meant; CPU tests cannot see that (the T4 run of 2026-12-22 died on one in the Engram gather).
+
+    torch fills the default device into the arguments in C++ before Python modes run, so the factories are wrapped
+    at the Python attribute level, and forward()'s context is marked through ``V41Runtime._device_ctx``."""
+
+    def __init__(self, monkeypatch):
+        import collections
+        import contextlib
+        import sys
+        import threading
+
+        from torch.utils._device import _device_constructors
+        self.sites: collections.Counter = collections.Counter()
+        self.active: set[int] = set()
+
+        def site():
+            f = sys._getframe(2)
+            return f.f_code.co_filename, f"{Path(f.f_code.co_filename).name}:{f.f_lineno} {f.f_code.co_name}"
+
+        def wrap(name, orig):
+            def w(*a, **k):
+                if threading.get_ident() in self.active and k.get("device") is None:
+                    path, where = site()
+                    if "/torch/" not in path:  # torch's own internals (e.g. dynamo tracing the fused kernels)
+                        self.sites[(name, where)] += 1
+                return orig(*a, **k)
+            return w
+
+        for f in _device_constructors():
+            if getattr(torch, f.__name__, None) is f:
+                monkeypatch.setattr(torch, f.__name__, wrap(f.__name__, f))
+
+        @contextlib.contextmanager
+        def ctx(rt):
+            tid = threading.get_ident()
+            self.active.add(tid)
+            try:
+                with torch.device(rt.device):
+                    yield
+            finally:
+                self.active.discard(tid)
+
+        monkeypatch.setattr(R.V41Runtime, "_device_ctx", ctx)
+
+    def ours(self) -> dict:
+        return {k: v for k, v in self.sites.items() if k[1].startswith("runtime_v41.py")}
+
+    def reference(self) -> list:
+        return sorted({k for k in self.sites if not k[1].startswith("runtime_v41.py")})
+
+
+def test_unplaced_factory_guard_flags_only_unplaced_calls_inside_forward(tiny, monkeypatch):
+    c = tiny[0]
+    rt = _rt(tiny, keep=_keep(c))
+    g = UnplacedFactoryGuard(monkeypatch)
+    torch.tensor([1, 2])  # outside forward: not flagged
+    with rt._device_ctx():
+        torch.tensor([1, 2])  # flagged (what the Engram gather did before 3d92238)
+        torch.zeros(2, device="cpu")  # explicit
+    assert [k[0] for k in g.sites] == ["tensor"] and sum(g.sites.values()) == 1
+
+
+T4_LIKE = [
+    pytest.param(lambda p: {"expert_mode": "disk", "disk_dir": str(p / "d"), "host_cache_bytes": 3 * R.EXPERT_BYTES,
+                            "cache_policy": "static", "embed_mode": "host", "spine_fp8": True,
+                            "engram_scales_local": True, "gate_gemm": "blas", "fuse_deq": True, "fuse_hc": True,
+                            "expert_group": 8, "tiebreak": "stable"}, id="t4-job-options"),
+    pytest.param(lambda p: {"expert_mode": "host", "host_cache_bytes": 3 * R.EXPERT_BYTES, "cache_policy": "lru"},
+                 id="host-lru"),
+    pytest.param(lambda p: {"expert_group": 4}, id="resident-grouped"),
+    pytest.param(lambda p: {"expert_mode": "lazy"}, id="lazy"),
+]
+
+
+@pytest.mark.parametrize("opts", T4_LIKE)
+def test_no_unplaced_tensor_factories_in_runtime_under_forward_device(tiny, tmp_path, monkeypatch, opts):
+    """Every tensor factory call in runtime_v41.py that runs under forward()'s device context names its device:
+    prefill, decode, a padded batched decode and a swap. Reference-code sites are device-intended by design (the
+    reference runs under a CUDA default device) and are listed, not failed."""
+    c = tiny[0]
+    kw = opts(tmp_path)
+    rt = _rt(tiny, keep=None if kw.get("expert_mode") == "lazy" else _keep(c), max_batch=2, **kw)
+    g = UnplacedFactoryGuard(monkeypatch)
+    ids = torch.tensor([[0, *list(range(400, 430))]])
+    lg = rt.forward(ids, 0)
+    rt.forward(lg.argmax(-1, keepdim=True), ids.shape[1])
+    R.generate_batch(rt, [[0, *list(range(500, 520))], [0, *list(range(600, 617))]], 4)
+    if kw.get("expert_mode") != "lazy":
+        rt.swap_keep(P.KeepSpec.from_lists({str(L): [0, 2, 3, 5, 7, 9] for L in range(c.n_layers)}))
+        rt.forward(ids, 0)
+    print("reference sites:", g.reference())
+    assert g.sites, "the guard saw no factory call at all: is forward() still using _device_ctx?"
+    assert not g.ours(), g.ours()

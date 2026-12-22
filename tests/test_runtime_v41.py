@@ -420,3 +420,75 @@ def test_range_reader_halves_once_per_429_episode_and_recovers(monkeypatch):
         clk.t += 301
         rr._throttle()
     assert rr.max_rps == 400.0
+
+
+def test_act_q_is_row_wise():
+    """_grouped_impl quantises the activation blocks one expert group at a time; that is only safe because the
+    FP8 per-32 quantisation is row-wise, so slicing before or after gives the same bits."""
+    torch.manual_seed(0)
+    X = (torch.randn(5, 7, 64) * torch.logspace(-3, 3, 64)).to(torch.bfloat16)
+    full = R._act_q(X)
+    for a, b in ((0, 2), (2, 5), (4, 5)):
+        assert torch.equal(R._act_q(X[a:b]), full[a:b])
+
+
+def _act_quant_oneshot(x, block_size, scale_fmt, inplace):
+    """The pre-chunking act_quant body (kernel.py math), kept as the bitwise reference."""
+    n = x.size(-1)
+    xf = x.float().unflatten(-1, (n // block_size, block_size))
+    amax = xf.abs().amax(-1, keepdim=True).clamp_min(1e-4)
+    s = R._round_scale_pow2(amax * (1.0 / 448.0)) if scale_fmt is not None else amax * (1.0 / 448.0)
+    y = (xf / s).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    if inplace:
+        x.copy_((y.float() * s).to(x.dtype).flatten(-2))
+        return x
+    return y.flatten(-2), s.squeeze(-1)
+
+
+def _fp4_oneshot(x, block_size, scale_dtype):
+    n = x.size(-1)
+    xf = x.float().unflatten(-1, (n // block_size, block_size))
+    amax = xf.abs().amax(-1, keepdim=True)
+    if scale_dtype == torch.float8_e4m3fn:
+        s = (amax.clamp_min(6 * 2.0**-9) / 6.0).to(torch.float8_e4m3fn).float()
+    else:
+        s = R._round_scale_pow2(amax.clamp_min(6 * 2.0**-126) * (1.0 / 6.0))
+    q = R._fp4_round((xf / s).clamp(-6.0, 6.0))
+    x.copy_((q * s).to(x.dtype).flatten(-2))
+    return x
+
+
+@pytest.mark.parametrize("chunk", [1, 96, 1000, 1 << 22])
+def test_row_chunked_activation_quant_is_bitwise_identical(monkeypatch, chunk):
+    """The memory-bounded (row-chunked) quant shims give exactly the bits of the one-shot form: inplace and not,
+    FP8 and FP4 (both scale formats), and qlinear's quantise-dequantise path. Chunks of 1 element, of a few rows
+    with a remainder, and of everything."""
+    monkeypatch.setattr(R, "QUANT_CHUNK", chunk)
+    g = torch.Generator().manual_seed(7)
+    x = (torch.randn(3, 7, 256, generator=g) * torch.logspace(-6, 3, 256)).to(torch.bfloat16)
+    x[0, 0] = 0  # amax floor
+    for bs, fmt in ((128, None), (128, "ue8m0"), (32, "ue8m0")):
+        y0, s0 = _act_quant_oneshot(x.clone(), bs, fmt, False)
+        y1, s1 = R.act_quant(x.clone(), bs, fmt, inplace=False)
+        assert y1.shape == y0.shape and s1.shape == s0.shape
+        assert torch.equal(y1.view(torch.uint8), y0.view(torch.uint8)) and torch.equal(s1, s0)
+        assert torch.equal(R.act_quant(x.clone(), bs, fmt, inplace=True), _act_quant_oneshot(x.clone(), bs, fmt, True))
+    for bs, sd in ((32, torch.float8_e8m0fnu), (16, torch.float8_e4m3fn)):
+        assert torch.equal(R.fp4_act_quant(x.clone(), bs, True, sd), _fp4_oneshot(x.clone(), bs, sd))
+    xq, s = _act_quant_oneshot(x.clone(), 32, "ue8m0", False)
+    ref = (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(torch.bfloat16)
+    assert torch.equal(R.fp8_qdq_bf16(x), ref)
+    assert torch.equal(R.fp8_qdq_bf16(x.float()), ref)  # fp32 input: cast to bf16 first, as before
+    xt = x.transpose(0, 1)  # non-contiguous input
+    assert torch.equal(R.act_quant(xt.clone(), 128, None, inplace=True), _act_quant_oneshot(xt.clone(), 128, None, True))
+    assert torch.equal(R.act_quant(xt, 128, None)[0].view(torch.uint8),
+                       _act_quant_oneshot(xt, 128, None, False)[0].view(torch.uint8))
+
+
+def test_act_q_equals_one_shot_qlinear_activation(monkeypatch):
+    """_act_q (now fp8_qdq_bf16, row-chunked) gives the bits of the one-shot act_quant + multiply it replaced."""
+    monkeypatch.setattr(R, "QUANT_CHUNK", 64)
+    X = (torch.randn(5, 7, 64, generator=torch.Generator().manual_seed(3)) * torch.logspace(-3, 3, 64)).to(
+        torch.bfloat16)
+    xq, s = _act_quant_oneshot(X.clone(), 32, "ue8m0", False)
+    assert torch.equal(R._act_q(X), (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(torch.bfloat16))

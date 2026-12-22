@@ -310,18 +310,62 @@ def _round_scale_pow2(v: torch.Tensor) -> torch.Tensor:
     return ((e + 127) << 23).view(torch.float32)
 
 
-def act_quant(x, block_size=128, scale_fmt=None, scale_dtype=torch.float32, inplace=False):
-    """kernel.py act_quant: per-block FP8 E4M3, amax floored at 1e-4, power-of-two scale with scale_fmt."""
-    n = x.size(-1)
-    assert n % block_size == 0
-    xf = x.float().unflatten(-1, (n // block_size, block_size))
+# The activation-quant shims work on at most this many elements at a time. Every output element depends only on its
+# own 32/128-element block (amax is exact; the rest is elementwise), so the chunking changes no bit, and the fp32
+# temporaries (~13 bytes per element unchunked) stay ~50 MB instead of ~0.7 GB for a batched prefill's attention
+# output (8 x 214 tokens x 32768).
+QUANT_CHUNK = 1 << 22
+
+
+def _row_chunks(rows: int, n: int):
+    step = max(1, QUANT_CHUNK // max(1, n))
+    for r0 in range(0, rows, step):
+        yield r0, min(rows, r0 + step)
+
+
+def _act_quant_rows(x2: torch.Tensor, block_size: int, scale_fmt) -> tuple[torch.Tensor, torch.Tensor]:
+    """[r, n] -> FP8 E4M3 [r, n/b, b] and fp32 scales [r, n/b, 1] (kernel.py act_quant math)."""
+    n = x2.size(-1)
+    xf = x2.float().unflatten(-1, (n // block_size, block_size))
     amax = xf.abs().amax(-1, keepdim=True).clamp_min(1e-4)
     s = _round_scale_pow2(amax * (1.0 / 448.0)) if scale_fmt is not None else amax * (1.0 / 448.0)
-    y = (xf / s).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
-    if inplace:
+    return (xf / s).clamp(-448.0, 448.0).to(torch.float8_e4m3fn), s
+
+
+def act_quant(x, block_size=128, scale_fmt=None, scale_dtype=torch.float32, inplace=False):
+    """kernel.py act_quant: per-block FP8 E4M3, amax floored at 1e-4, power-of-two scale with scale_fmt.
+    Row-chunked (``QUANT_CHUNK``); bit-identical to the one-shot form."""
+    n = x.size(-1)
+    assert n % block_size == 0
+    if inplace and not x.is_contiguous():  # not used by model.py; the one-shot form
+        y, s = _act_quant_rows(x, block_size, scale_fmt)
         x.copy_((y.float() * s).to(x.dtype).flatten(-2))
         return x
-    return y.flatten(-2), s.squeeze(-1)
+    x2 = x.view(-1, n) if x.is_contiguous() else x.reshape(-1, n)
+    if inplace:
+        for r0, r1 in _row_chunks(x2.size(0), n):
+            y, s = _act_quant_rows(x2[r0:r1], block_size, scale_fmt)
+            x2[r0:r1].copy_((y.float() * s).to(x.dtype).flatten(-2))
+        return x
+    yo = torch.empty(x2.shape, dtype=torch.float8_e4m3fn, device=x.device)
+    so = torch.empty(x2.size(0), n // block_size, dtype=torch.float32, device=x.device)
+    for r0, r1 in _row_chunks(x2.size(0), n):
+        y, s = _act_quant_rows(x2[r0:r1], block_size, scale_fmt)
+        yo[r0:r1] = y.flatten(-2)
+        so[r0:r1] = s.squeeze(-1)
+    return yo.view(x.shape), so.view(*x.shape[:-1], n // block_size)
+
+
+def fp8_qdq_bf16(x: torch.Tensor) -> torch.Tensor:
+    """qlinear's activation path: FP8 quantise per 32 (ue8m0 scale) and dequantise to bf16, row-chunked. Same bits
+    as ``act_quant(x, 32, "ue8m0", inplace=False)`` followed by the multiply, without full-size fp32 temporaries."""
+    n = x.size(-1)
+    x2 = x.reshape(-1, n)
+    out = torch.empty(x2.shape, dtype=BF16, device=x.device)
+    for r0, r1 in _row_chunks(x2.size(0), n):
+        y, s = _act_quant_rows(x2[r0:r1].to(BF16), 32, "ue8m0")
+        out[r0:r1] = (y.float() * s).flatten(-2).to(BF16)
+    return out.view(x.shape)
 
 
 def _fp4_round(v: torch.Tensor) -> torch.Tensor:
@@ -335,16 +379,25 @@ def fp4_act_quant(x, block_size=32, inplace=False, scale_dtype=torch.float8_e8m0
     """kernel.py fp4_quant (model.py only uses the in-place quantise-dequantise form)."""
     assert inplace, "model.py only uses the in-place form"
     n = x.size(-1)
-    xf = x.float().unflatten(-1, (n // block_size, block_size))
-    amax = xf.abs().amax(-1, keepdim=True)
-    if scale_dtype == torch.float8_e4m3fn:
-        amax = amax.clamp_min(6 * 2.0**-9)
-        s = (amax / 6.0).to(torch.float8_e4m3fn).float()
-    else:
-        amax = amax.clamp_min(6 * 2.0**-126)
-        s = _round_scale_pow2(amax * (1.0 / 6.0))
-    q = _fp4_round((xf / s).clamp(-6.0, 6.0))
-    x.copy_((q * s).to(x.dtype).flatten(-2))
+
+    def qdq(xc):
+        xf = xc.float().unflatten(-1, (n // block_size, block_size))
+        amax = xf.abs().amax(-1, keepdim=True)
+        if scale_dtype == torch.float8_e4m3fn:
+            amax = amax.clamp_min(6 * 2.0**-9)
+            s = (amax / 6.0).to(torch.float8_e4m3fn).float()
+        else:
+            amax = amax.clamp_min(6 * 2.0**-126)
+            s = _round_scale_pow2(amax * (1.0 / 6.0))
+        q = _fp4_round((xf / s).clamp(-6.0, 6.0))
+        xc.copy_((q * s).to(x.dtype).flatten(-2))
+
+    if not x.is_contiguous():  # not used by model.py; the one-shot form
+        qdq(x)
+        return x
+    x2 = x.view(-1, n)  # row-chunked like act_quant: per-block math, bit-identical
+    for r0, r1 in _row_chunks(x2.size(0), n):
+        qdq(x2[r0:r1])
     return x
 
 
@@ -463,8 +516,7 @@ def qlinear(x, weight, bias=None):
     assert bias is None
     if getattr(weight, "qkind", None) is None:
         return F.linear(x, weight)
-    xq, s = act_quant(x.to(BF16), 32, "ue8m0", torch.float8_e8m0fnu, inplace=False)
-    xd = (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(BF16)
+    xd = fp8_qdq_bf16(x)
     if getattr(weight, "packed_scale", None) is not None:  # FP8-stored spine: same bf16 values, made per call
         return F.linear(xd, deq_fp8_blocks(weight, weight.packed_scale))
     return F.linear(xd, weight)
@@ -566,7 +618,8 @@ def deq_fp8_blocks(w: torch.Tensor, s: torch.Tensor, block: int = 32) -> torch.T
     if o % block or i % block:
         return deq_fp8(w, s, block)
     w8 = w.view(torch.float8_e4m3fn).view(o // block, block, i // block, block).to(BF16)
-    return (w8 * _e8m0_bf16(s.view(torch.uint8))[:, None, :, None]).view(o, i)
+    # in place on the fresh bf16 copy: same multiply, one full-size temporary instead of two (Engram wkv: 315 MB)
+    return w8.mul_(_e8m0_bf16(s.view(torch.uint8))[:, None, :, None]).view(o, i)
 
 
 _ST_DTYPES = {"BF16": torch.bfloat16, "F32": torch.float32, "F16": torch.float16, "F8_E4M3": torch.float8_e4m3fn,
@@ -860,6 +913,11 @@ class PackedMoE(nn.Module):
     ascending original id (order-preserving renumbering), so the accumulation order of a pruned layer
     equals that of the masked full layer."""
 
+    # grouped path only: dispatch at most this many tokens at a time (0 = all at once). The padded per-expert
+    # blocks scale with the busiest expert's count, so a batched prefill (T4 run 2026-12-22: 8 prompts, ~1.7k
+    # tokens) otherwise needs GiBs of transient memory. Decode steps (T = batch) are never split.
+    token_chunk: int = 512
+
     def __init__(self, M, args, layer_id: int, gate_weight: torch.Tensor, gate_bias: torch.Tensor,
                  shared_experts: nn.Module, store: ExpertStore, allowed: torch.Tensor | None = None,
                  tiebreak: str = "stable", gate_gemm: str = "blas", expert_ids: list[int] | None = None,
@@ -905,7 +963,13 @@ class PackedMoE(nn.Module):
         y = torch.zeros_like(x, dtype=torch.float32)
         counts = torch.bincount(indices.flatten(), minlength=self.n_experts).tolist()
         if self.group:
-            self._grouped(x, weights, indices, [i for i, c in enumerate(counts) if c], counts, y)
+            T = x.size(0)
+            ch = self.token_chunk if 0 < self.token_chunk < T else T
+            for c0 in range(0, T, ch):
+                ii = indices[c0:c0 + ch]
+                cc = counts if ch == T else torch.bincount(ii.flatten(), minlength=self.n_experts).tolist()
+                self._grouped(x[c0:c0 + ch], weights[c0:c0 + ch], ii, [i for i, c in enumerate(cc) if c], cc,
+                              y[c0:c0 + ch])
             y += self.shared_experts(x)
             return y.type_as(x).view(shape)
         for i in [i for i, c in enumerate(counts) if c]:
@@ -918,9 +982,8 @@ class PackedMoE(nn.Module):
 
 
 def _act_q(x: torch.Tensor) -> torch.Tensor:
-    """The activation side of qlinear: FP8 per-32 quantise-dequantise, bf16 out."""
-    xq, s = act_quant(x.to(BF16), 32, "ue8m0", torch.float8_e8m0fnu, inplace=False)
-    return (xq.float().unflatten(-1, (-1, 32)) * s.unsqueeze(-1)).flatten(-2).to(BF16)
+    """The activation side of qlinear: FP8 per-32 quantise-dequantise, bf16 out (row-chunked, same bits)."""
+    return fp8_qdq_bf16(x)
 
 
 def _deq_stack(w: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
@@ -957,13 +1020,12 @@ def _grouped_impl(self, x, weights, indices, uniq, counts, y):
     X[u_s, pos_s] = x[t_s]
     Wt = torch.zeros(len(uniq), mc, 1, dtype=torch.float32, device=dev)
     Wt[u_s, pos_s, 0] = weights.reshape(-1)[order].float()
-    Xq = _act_q(X)
     out = torch.empty(len(uniq), mc, self.dim, dtype=x.dtype, device=dev)
     for g0 in range(0, len(uniq), self.group):
         g1 = min(len(uniq), g0 + self.group)
         w1p, s1p, w2p, s2p, w3p, s3p = _experts_stacked(self.store, self.layer_id, uniq[g0:g1])
         w1, w3 = _deq_stack(w1p, s1p), _deq_stack(w3p, s3p)
-        xg = Xq[g0:g1]
+        xg = _act_q(X[g0:g1])  # per group: row-wise op, same bits as quantising all of X at once, 1/groups the memory
         gate = torch.bmm(xg, w1.transpose(1, 2)).float()
         up = torch.bmm(xg, w3.transpose(1, 2)).float()
         del w1, w3
@@ -1508,6 +1570,12 @@ class V41Runtime:
             out[..., v0:v0 + chunk] = F.linear(xf, self.head_w[v0:v0 + chunk].float())
         return out
 
+    def _device_ctx(self):
+        """The default-device context forward() runs the model under (as the reference does with its default device).
+        Any tensor factory inside it that names no device lands on ``self.device``: host-side tensors must say
+        ``device="cpu"``. A seam: the placement audit test wraps it."""
+        return torch.device(self.device)
+
     @torch.inference_mode()
     def forward(self, ids: torch.Tensor, start_pos: int, full_logits: bool = False) -> torch.Tensor:
         """ids: [B, S] (CPU long). start_pos == 0: prefill (resets every cache); else S must be 1 (decode),
@@ -1520,7 +1588,7 @@ class V41Runtime:
                 blk = self.blocks[L]
                 if blk.engram is not None:
                     self.engram.prefetch(L, hashes[:, :, blk.engram.layer_hash_index, :].numpy())
-        with torch.device(self.device):
+        with self._device_ctx():
             h = self.embed(ids.to(self.device))
             h = h.unsqueeze(2).repeat(1, 1, a.hc_mult, 1)
             pre = M.make_identity_pre_mix(h, a.hc_mult)
