@@ -1,7 +1,23 @@
 # STATUS
 
-_Last updated: 2026-12-18 (session 1, day 3). Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-23. Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
+
+## Added 2026-12-21 to 2026-12-23
+- **Incremental-decode runtime for expert-pruned DeepSeek-V4.1** (`src/edgecoder/flagship/runtime_v41.py`):
+  - batched decode, grouped experts and fused dequantisation;
+  - small-GPU options: FP8-stored spine, host-side embedding, and a disk expert tier with parallel per-layer reads;
+  - bounded prefill transients;
+  - DSpark draft head (`mtp.*`) with greedy drafting and exact acceptance accounting (sequential verification; no
+    multi-token verify pass yet, so no speed-up is measured).
+- **GPU jobs now run** on the owner's Colab account, through the `edgecoder.compute` ledger and an owner-approved
+  budget (`scripts/launch_job.py`, with `--high-mem` for high-RAM VMs). Launcher changes:
+  - unbilled handling of refused allocations;
+  - remote-log following with a second kernel client after a lost connection;
+  - a 240 s recovery margin before the session cap.
+- **Data split:** dotted SWE-smith repository names are kept, and renamed projects are joined (`e3ec60f`).
+- All flagship measurements (pruning fidelity, generation correctness, draft acceptance, recovery training) are private
+  until the owner reviews them.
 
 ## Added 2026-12-21
 - **Expert-pruning checkpoint builder** for DeepSeek-V4.1-Flash-1214:
