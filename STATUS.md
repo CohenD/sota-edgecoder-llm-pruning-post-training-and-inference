@@ -1,7 +1,13 @@
 # STATUS
 
-_Last updated: 2026-12-23. Public-safe summary. Detailed results and plans are kept
+_Last updated: 2026-12-26. Public-safe summary. Detailed results and plans are kept
 privately (see CLAUDE.md)._
+
+## Added 2026-12-26
+- **DeepSeek-V4.1 KB fix:** several tool results in one message are joined with a blank line
+  (`docs/kb/deepseek-v41/prompt_encoding_and_tools.md`, `6c8744d`).
+- **CPU-only evaluation runs** (0 GPU credits) continue on the flagship. Methods, results and next
+  actions are not public until the owner reviews them.
 
 ## Added 2026-12-21 to 2026-12-23
 - **Incremental-decode runtime for expert-pruned DeepSeek-V4.1** (`src/edgecoder/flagship/runtime_v41.py`):
