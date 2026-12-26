@@ -1,0 +1,43 @@
+{
+ "meta": {
+  "count": 43081
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W4411120473",
+   "display_name": "Decoding Speculative Decoding",
+   "publication_year": 2025,
+   "ids": {
+    "openalex": "https://openalex.org/W4411120473",
+    "doi": "https://doi.org/10.18653/v1/2025.naacl-long.328",
+    "arxiv": "https://arxiv.org/abs/2402.01528"
+   },
+   "doi": "https://doi.org/10.18653/v1/2025.naacl-long.328",
+   "cited_by_count": 86
+  },
+  {
+   "id": "https://openalex.org/W4387596095",
+   "display_name": "Online Speculative Decoding",
+   "publication_year": 2024,
+   "ids": {
+    "openalex": "https://openalex.org/W4387596095",
+    "doi": "https://doi.org/10.48550/arxiv.2310.07177",
+    "arxiv": "https://arxiv.org/abs/2310.07177"
+   },
+   "doi": "https://doi.org/10.48550/arxiv.2310.07177",
+   "cited_by_count": 161
+  },
+  {
+   "id": "https://openalex.org/W4401042997",
+   "display_name": "REST: Retrieval-Based Speculative Decoding",
+   "publication_year": 2024,
+   "ids": {
+    "openalex": "https://openalex.org/W4401042997",
+    "doi": "https://doi.org/10.18653/v1/2024.naacl-long.88",
+    "arxiv": "https://arxiv.org/abs/2311.08252"
+   },
+   "doi": "https://doi.org/10.18653/v1/2024.naacl-long.88",
+   "cited_by_count": 331
+  }
+ ]
+}

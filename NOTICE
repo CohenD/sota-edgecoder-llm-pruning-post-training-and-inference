@@ -1,0 +1,74 @@
+SOTA EdgeCoder
+Copyright 2026 the SOTA EdgeCoder authors.
+
+This repository is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository does not contain or redistribute third-party model weights or datasets. Code
+here refers to, downloads, or processes the following third-party artifacts. Each remains under
+its own license, and the Apache-2.0 license of this repository does NOT apply to them.
+
+Models (referenced by exact Hugging Face revision in configs/):
+  - deepseek-ai/DeepSeek-V4.1-Flash-1214 ............ MIT License (DeepSeek)
+  - ai-sage/GigaChat3.1-10B-A1.8B-bf16 .............. MIT License
+  - openbmb/MiniCPM5-15B-A2.5B ...................... Apache-2.0 (check model card before use)
+  - openbmb/MiniCPM5-15B-A2.5B-DSpark @ 085c6980b4773cfb99335368ea07603f66559505
+                                                       Apache-2.0 (speculative-decoding draft)
+
+Reference code read (not vendored):
+  - deepseek-ai/DeepSpec @ 005e03b81cec38b7da6399833d609ee89a2587f2 ... MIT
+
+Datasets (pinned revisions in src/edgecoder/data/sources.py):
+  - SWE-bench/SWE-smith-trajectories ................ MIT
+  - bigcode/bigcodebench ............................ Apache-2.0
+  - Salesforce/wikitext (wikitext-103-raw-v1) ....... CC-BY-SA-3.0 (attribution, share-alike)
+  - qiaojin/PubMedQA (pqa_labeled) .................. MIT
+  - coastalcph/lex_glue (scotus) .................... CC-BY-4.0 (attribution)
+  - ise-uiuc/Magicoder-OSS-Instruct-75K @ 5f839b1f .. MIT
+
+Evaluation and recovery-training data (pinned revisions in configs/experiments/g00*.yaml; license
+tags as listed on the Hugging Face Hub on 2026-12-17):
+  - evalplus HumanEval+ / MBPP+ (via evalplus==0.3.1)  Apache-2.0
+  - livecodebench/code_generation_lite @ 0fe84c39 ... "cc" (variant not stated on the Hub; check the card)
+  - openai/gsm8k @ 740312ad ......................... MIT
+  - cais/mmlu @ c30699e8 ............................ MIT
+  - bigcode/self-oss-instruct-sc2-exec-filter-50k @ 356bb069
+                                                       ODC-By-1.0 (attribution)
+
+Datasets and code referenced by the v2 sources (src/edgecoder/data/sources_v2.py; read at run time, not
+redistributed):
+  - SWE-bench/SWE-smith-trajectories @ 08e109b4a59eaeebf80e4675cd125d42e7ac99a4 (tool split, two shards)
+                                                       MIT
+  - nebius/SWE-rebench-V2 @ d7608f017a29ab256400ad4b73d5248d97204966
+                                                       CC-BY-4.0 (attribution: Badertdinov, Nekrashevich,
+                                                       Shevtsov, Golubev, "SWE-rebench V2", arXiv:2602.23866).
+                                                       Only Python tasks from repositories whose recorded
+                                                       license is permissive (MIT, BSD, Apache-2.0, ISC, ...)
+                                                       are used; that code stays under its own license.
+  - PyPI source distributions listed in src/edgecoder/data/manifests/code_post_v2.json (package, version,
+    sdist sha256). Each package keeps its own permissive license, recorded per entry.
+  - SWE-bench/SWE-bench_Verified @ 78f471bf655a3137b2e8a75af1501690ec009ec3: repository names only, used to
+    exclude benchmark repositories (no license is declared on the dataset card at this revision).
+
+Software dependencies (installed separately, not vendored):
+  - PyTorch (BSD-3-Clause), Hugging Face transformers / datasets / huggingface_hub /
+    safetensors / accelerate (Apache-2.0), NumPy (BSD-3-Clause), PyYAML (MIT),
+    google-colab-cli (Apache-2.0, optional).
+
+Vendored third-party documentation (Claude Code skills; Markdown only, locally patched; exact
+commits, paths and patches in third_party/skills/manifest.yaml; upstream license files are kept
+next to each copy under third_party/skills/<source>/):
+  - K-Dense-AI/scientific-agent-skills @ 157fc7be ... MIT, Copyright (c) 2025 K-Dense Inc.
+  - Orchestra-Research/AI-research-SKILLs @ 773a5294  MIT, Copyright (c) 2025 Claude AI Research
+                                                       Skills Contributors (pytorch-fsdp2 reference
+                                                       pages derive from PyTorch docs, BSD-3-Clause)
+  - alpharomercoma/mlx-agentic-development @ c07fb719 Apache-2.0, Copyright 2026 Alpha Romer Coma
+                                                       (its NOTICE and ATTRIBUTION.md are kept)
+  - googlecolab/google-colab-cli @ 8ba63ff1 ........ Apache-2.0 (skills/colab-operator)
+  - PicoMLX/mlx-swift-lm-skill @ 26344263 .......... MIT
+
+MCP servers configured in .mcp.json (run or reached at use time, not vendored):
+  - arxiv-mcp-server 0.8.2 (Apache-2.0), Hugging Face MCP, DeepWiki MCP (hosted services under
+    their providers' terms).
+
+Derived artifacts produced with this code (e.g. pruned or fine-tuned weights) are governed by
+the license of the model they were derived from, not by this repository's license.

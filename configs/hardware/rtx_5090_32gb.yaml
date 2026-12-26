@@ -1,0 +1,15 @@
+name: NVIDIA RTX 5090 32GB (+ host RAM not modelled)
+memory_gb: 32
+usable_memory_gb: 30
+mem_bw_gbps: 1792
+bw_efficiency: 0.75
+peak_tflops_fp16: 209.0        # dense FP16 tensor; assumption
+compute_efficiency: 0.4
+ssd_read_gbps: 7.0
+ssd_random_iops: 1000000
+ssd_latency_us: 60
+step_overhead_ms: 1.0
+price_usd: 1999
+verified: false
+sources: ["https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/"]
+notes: Discrete-GPU democratization tier; flagship does not fit without heavy offload.

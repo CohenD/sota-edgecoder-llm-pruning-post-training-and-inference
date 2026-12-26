@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Large artifacts never go in git: checkpoints, datasets, activations, run outputs.
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.npz
+*.parquet
+*.arrow
+artifacts/
+runs/
+cache/
+hf_cache/
+
+# Private research material lives in a separate private repository checked out here
+# (see docs/decisions/ADR-0002-public-private-separation.md). Never commit it to this public repo.
+/private
+/private/
+
+# Secrets and local settings
+.env
+.env.*
+*.pem
+*token*
+!src/**/*token*.py
+.claude/settings.local.json
+credentials*.json

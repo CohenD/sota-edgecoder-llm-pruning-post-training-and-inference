@@ -1,0 +1,20 @@
+# Compute-unit (CU) burn rates used for budget reservations.
+# Budgets reserve at the HIGH end of each range. A rate with high: null cannot be reserved.
+# Colab rates are not published as a fixed table. They vary with machine shape and region and
+# change over time. Ranges below are from Google's Colab FAQ/pricing pages and user reports,
+# checked 2026-12-16. `colab usage` reports the live burn rate: record it in the ledger and
+# update this file when it differs.
+colab:
+  unit: compute_units_per_hour
+  monthly_allowance_note: "Colab Pro / Google AI Pro bundles 100-200 CU per month depending on plan; check `colab usage`."
+  accelerators:
+    CPU:  {low: 0.05, high: 0.1,  verified: false}
+    T4:   {low: 1.1,  high: 2.2,  verified: true, note: "high-RAM shape: 2.17 CU/h live usage rate 2026-12-22; a 1.93 h job billed 4.09 CU (2.12 CU/h)"}
+    L4:   {low: 1.5,  high: 2.73, verified: true, note: "2.73 CU/h measured via colab usage 2026-12-20"}
+    A100: {low: 5.3,  high: 9.59, verified: true, note: "9.59 CU/h measured via colab usage 2026-12-20 (40GB or 80GB shape)"}
+    H100: {low: 15.0, high: 20.0, verified: false, note: "Pro+ only per Colab docs"}
+    G4:   {low: null, high: 15.0, verified: false, note: "PROVISIONAL upper bound (= H100 low) so a first job can be reserved; replace with the live colab usage rate after the first G4 job"}
+local:
+  unit: compute_units_per_hour
+  accelerators:
+    CPU: {low: 0.0, high: 0.0, verified: true}

@@ -1,0 +1,37 @@
+# E001: top-k elasticity, adaptive expert budgets, routing locality and domain-calibrated pruning
+# on a DeepSeek-V3-router proxy, CPU only (layer-streamed). Protocol: experiments/E001-topk-elasticity/README.md
+experiment_id: E001
+model:
+  repo: ai-sage/GigaChat3.1-10B-A1.8B-bf16
+  revision: 189fff27a1dee68473960c3d5bca53e0e07a3191
+  local_dir: /home/user/hf_models/gigachat31-10b-a1.8b
+  dtype: bfloat16
+seed: 0
+seq_len: 512
+chunk_size: 8
+ref_topk: 64
+domains:                     # sequences per split (one window per document; doc-hash split)
+  agentic_swe: {calib: 16, eval: 16}
+  code_python: {calib: 16, eval: 16}
+  prose_wiki:  {calib: 16, eval: 16}
+  medical:     {calib: 16, eval: 16}
+  legal:       {calib: 16, eval: 16}
+policies:                    # stage B; native top-k for this model is 4
+  native:        {policy: native}
+  k3:            {policy: fixed_k, params: {k: 3}}
+  k2:            {policy: fixed_k, params: {k: 2}}
+  k1:            {policy: fixed_k, params: {k: 1}}
+  k2_drop:       {policy: fixed_k, params: {k: 2, renorm: false}}
+  k2_byweight:   {policy: fixed_k, params: {k: 2, order_by_weight: true}}
+  topp_0.6:      {policy: top_p, params: {p: 0.6}}
+  topp_0.8:      {policy: top_p, params: {p: 0.8}}
+  thr_0.5:       {policy: rel_threshold, params: {tau: 0.5}}
+  entropy_1:     {policy: entropy, params: {k_min: 1}}
+pruning:                     # stage C: per-layer masks from calib-split router-weighted frequency
+  criterion: mass
+  keep_fractions: [0.75, 0.5]
+  calib_sources:
+    agentic: [agentic_swe]
+    code: [code_python]
+    general: [prose_wiki, medical, legal]
+union_ns: [1, 2, 3, 4, 6, 8, 16, 32]
