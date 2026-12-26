@@ -96,7 +96,7 @@ Templates: [H1214]/encoding/encoding.py#L193-L206 and #L562-L573. The rendering 
 [system text][\n\n## Tools ... ]    # tools block appended to the system message
 <｜User｜>{user text}
 <｜Assistant｜><think>{reasoning}</think>{content}[\n\n<｜DSML｜ calls>...</｜DSML｜ calls>]<｜end▁of▁sentence｜>
-<｜User｜><tool_result>{tool output}</tool_result>[<tool_result>...</tool_result>]
+<｜User｜><tool_result>{tool output}</tool_result>[\n\n<tool_result>...</tool_result>]
 <｜Assistant｜>                     # generation prompt, followed by
    <think>                         #   thinking mode
    </think>                        #   chat (non-thinking) mode
@@ -106,7 +106,8 @@ Templates: [H1214]/encoding/encoding.py#L193-L206 and #L562-L573. The rendering 
   test_output_2: `<｜Assistant｜></think>Hi there!...`.
 - Tool messages. `merge_tool_messages` ([H1214]/encoding/encoding.py#L320-L366) folds `role:
   "tool"` messages into a user message as `<tool_result>{content}</tool_result>` blocks.
-  `sort_tool_results_by_call_order` (#L369-L402) sorts them by tool-call order.
+  `sort_tool_results_by_call_order` (#L369-L402) sorts them by tool-call order. Several blocks
+  in one user message, and any text beside them, are joined with a blank line (`\n\n`, #L791).
 - Mid-conversation system message. A later `role: "system"` renders as a new `<｜System｜>` block
   and counts as a "last user" boundary (`find_last_user_index`, #L698-L718). A user message that
   holds only tool results does not count. When tools change mid-conversation, deepseek-recipe
@@ -279,7 +280,7 @@ Chat-mode counterpart ([H1214]/encoding/tests/test_output_2.txt):
   injection-safe behaviour.
 - Stop on EOS id 1. In thinking mode, budget max_tokens for the trace.
 - A generation that ends in `</｜DSML｜ calls>` followed by EOS is a tool turn. Feed results back as
-  a user message of `<tool_result>` blocks in call order.
+  a user message of `<tool_result>` blocks in call order, joined with a blank line.
 
 ## Open questions
 - The meaning of `dspark_noise_token_id = 128799` (shared with `<｜System｜>`). Not found in the
