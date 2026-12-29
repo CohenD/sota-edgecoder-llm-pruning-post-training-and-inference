@@ -235,3 +235,14 @@ def test_launch_recovers_after_lost_connection(tmp_path, monkeypatch):
     assert res.returncode == 0 and fetched == [res.job_id] and stopped == [res.job_id]
     assert "] exit 0" in res.stdout_path.read_text()
     assert led.summary()["open_jobs"] == []
+
+
+def test_colab_job_in_an_open_session(tmp_path):
+    """The job runs with `exec` in the named session, and every later call (download, keep-alive, stop) uses that session."""
+    p = ColabCLIProvider(ledger=object(), log_dir=tmp_path, auth="adc", session="OLD-1")
+    job = JobSpec("J", tmp_path / "job.py", accelerator="L4", max_hours=1.0, args=[], artifacts=["/content/o.tgz"])
+    cmd = p.command(job, "J-new")
+    assert cmd[:5] == ["colab", "--auth", "adc", "exec", "--session"] and cmd[5] == "OLD-1" and cmd[-2:] == ["--file", str(tmp_path / "job.py")]
+    assert p._sid("J-new") == "OLD-1" and ColabCLIProvider(ledger=object(), log_dir=tmp_path)._sid("J-new") == "J-new"
+    with pytest.raises(ValueError):
+        p.command(JobSpec("J", tmp_path / "job.py", accelerator="L4", max_hours=1.0, args=["x"], artifacts=[]), "J-new")

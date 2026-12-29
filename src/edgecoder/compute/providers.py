@@ -142,9 +142,15 @@ class ColabCLIProvider(Provider):
     name = "colab"
     PINNED_VERSION = "0.8.1"
 
-    def __init__(self, *a, auth: str | None = None, **kw):
+    def __init__(self, *a, auth: str | None = None, session: str | None = None, **kw):
         super().__init__(*a, **kw)
         self.auth = auth  # None (CLI default oauth2 keyring) or "adc"
+        # Run in this open session instead of a new one (a machine is hard to get). The job still has its own ledger entry, limit and teardown;
+        # the job that opened the session must have ended, and its hours must be committed before.
+        self.session = session
+
+    def _sid(self, job_id: str) -> str:
+        return self.session or job_id
 
     def _base(self):
         return ["colab", *(["--auth", self.auth] if self.auth else [])]
@@ -176,6 +182,10 @@ class ColabCLIProvider(Provider):
         return True, v.stdout.strip()[:200]
 
     def command(self, job, job_id):
+        if self.session:
+            if job.args or job.env:
+                raise ValueError("a job in an open session takes no arguments and no environment")
+            return [*self._base(), "exec", "--session", self.session, "--timeout", str(job.idle_timeout_s), "--file", str(job.script)]
         cmd = [*self._base(), "run", "--session", job_id, "--timeout", str(job.idle_timeout_s)]
         if job.artifacts:  # keep the VM alive after the script so artifacts can be downloaded; cleanup stops it
             cmd += ["--keep"]
@@ -196,7 +206,7 @@ class ColabCLIProvider(Provider):
 
     def _pull(self, job_id: str, remote: str, local: Path) -> bool:
         try:
-            r = subprocess.run([*self._base(), "download", "--session", job_id, remote, str(local)],
+            r = subprocess.run([*self._base(), "download", "--session", self._sid(job_id), remote, str(local)],
                                capture_output=True, text=True, timeout=300)
         except subprocess.TimeoutExpired:
             return False
@@ -210,7 +220,7 @@ class ColabCLIProvider(Provider):
         Why: on 2026-12-22 a runtime whose only client dropped (websocket reset) was gone ~21 min later, while the
         log downloads (plain HTTPS) kept working until then. Whether a connected client prevents that is unverified."""
         with out.open("a") as f:
-            p = subprocess.Popen([*self._base(), "exec", "--session", job_id, "--timeout", "0"], stdin=subprocess.PIPE,
+            p = subprocess.Popen([*self._base(), "exec", "--session", self._sid(job_id), "--timeout", "0"], stdin=subprocess.PIPE,
                                  stdout=f, stderr=subprocess.STDOUT, text=True)
         p.stdin.write("pass\n")
         p.stdin.close()
@@ -297,7 +307,7 @@ class ColabCLIProvider(Provider):
         dest.mkdir(parents=True, exist_ok=True)
         for remote in job.artifacts:
             local = dest / Path(remote).name
-            r = subprocess.run([*self._base(), "download", "--session", job_id, remote, str(local)],
+            r = subprocess.run([*self._base(), "download", "--session", self._sid(job_id), remote, str(local)],
                                capture_output=True, text=True, timeout=1800)
             if r.returncode == 0:
                 got.append(local)
@@ -305,7 +315,7 @@ class ColabCLIProvider(Provider):
 
     def cleanup(self, job_id):
         # `colab run` releases its VM on exit unless --keep; this also covers timeouts and crashes.
-        subprocess.run([*self._base(), "stop", "--session", job_id], capture_output=True, timeout=120)
+        subprocess.run([*self._base(), "stop", "--session", self._sid(job_id)], capture_output=True, timeout=120)
 
 
 PROVIDERS = {"local": LocalProvider, "colab": ColabCLIProvider}

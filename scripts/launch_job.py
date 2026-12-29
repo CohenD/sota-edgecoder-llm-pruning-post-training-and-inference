@@ -34,13 +34,14 @@ def main() -> int:
                     "(the job's last line must match '] exit <rc>')")
     ap.add_argument("--no-keepalive", action="store_true", help="colab: with --reattach-log, do not attach a second "
                     "kernel client while following the remote log")
+    ap.add_argument("--session", help="colab: run in this open session instead of a new one, and stop it afterwards")
     ap.add_argument("--go", action="store_true", help="actually launch (default: dry run)")
     ap.add_argument("job_args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
     args = [x for x in a.job_args if x != "--"]
     if a.config:
         args = ["--config", json.dumps(yaml.safe_load(Path(a.config).read_text())), *args]
-    kw = {"auth": a.auth} if a.provider == "colab" else {}
+    kw = {"auth": a.auth, "session": a.session} if a.provider == "colab" else {}
     provider = PROVIDERS[a.provider](**kw)
     job = JobSpec(a.name, Path(a.script), accelerator=a.accelerator, max_hours=a.max_hours, args=args,
                   artifacts=a.artifact, high_mem=a.high_mem, reattach_log=a.reattach_log,
