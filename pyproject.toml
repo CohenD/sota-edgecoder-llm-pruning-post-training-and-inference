@@ -1,0 +1,60 @@
+[project]
+name = "edgecoder"
+version = "0.1.0"
+description = "Research framework for extracting and accelerating specialized coding intelligence from Mixture-of-Experts LLMs."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "SOTA EdgeCoder contributors" }]
+# Core deps are deliberately tiny: the feasibility model and checkpoint inventory
+# must run anywhere (CI, laptops, CPU-only cloud sessions) without torch.
+dependencies = [
+  "numpy>=1.26",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Model-touching experiments (routing policies, profiling, fidelity metrics).
+# Torch is pinned in uv.lock / docs; install the CPU or CUDA wheel appropriate for the host.
+ml = [
+  "torch>=2.6",
+  "transformers>=5.0",
+  "safetensors>=0.5",
+  "huggingface_hub>=1.0",
+  "datasets>=3.0",
+  "accelerate>=1.0",
+]
+dev = [
+  "pytest>=8",
+  "ruff>=0.8",
+]
+
+[project.scripts]
+edgecoder-inventory = "edgecoder.arch.inventory:main"
+edgecoder-feasibility = "edgecoder.feasibility.report:main"
+edgecoder-mcp = "edgecoder.mcp_client:main"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/edgecoder"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+  "ml: requires torch/transformers (pip install -e '.[ml]')",
+  "network: requires network access",
+  "slow: takes more than ~30s on CPU",
+]

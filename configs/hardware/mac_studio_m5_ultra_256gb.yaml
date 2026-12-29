@@ -1,0 +1,25 @@
+# Apple Mac Studio, M5 Ultra, 256 GB (announced 2026-08-25, shipping 2026-09-22).
+# Verified from Apple-published specs: memory, bandwidth (1.2 TB/s), price.
+# NOT published by Apple: GPU FP16 throughput (third-party extrapolations 65-130 TFLOPS), SSD random IOPS.
+# bw_efficiency / step_overhead_ms are CALIBRATED, not measured by us: chosen so the model reproduces
+# the third-party plain-decode report of 67.4 tok/s for DeepSeek-V4.1-Flash-1214 with ~2.88 bpw
+# routed experts and native dense weights (botdevhq/DeepSeek-V4.1-Flash-1214-MLX-256GB, mlx-serve,
+# batch 1, short prompt). See tests/test_feasibility_calibration.py. Re-calibrate on our own runs.
+name: Mac Studio M5 Ultra 256GB
+memory_gb: 256
+usable_memory_gb: 240.5        # iogpu.wired_limit_mb=229376 (224 GiB) as used in community builds
+mem_bw_gbps: 1200
+bw_efficiency: 0.75            # calibrated (see header)
+peak_tflops_fp16: 110          # ASSUMPTION; Apple publishes none
+compute_efficiency: 0.6        # ASSUMPTION; consistent with ~2.4K tok/s cold prefill reports
+ssd_read_gbps: 12.0            # third-party sequential reads (11-14 GB/s)
+ssd_random_iops: 400000        # ASSUMPTION (not found); conservative for Apple NVMe at high QD
+ssd_latency_us: 80             # ASSUMPTION
+step_overhead_ms: 2.0          # calibrated (see header)
+price_usd: 9499                # 64-core GPU / 256 GB; 80-core is 10,799
+verified: false                # bandwidth/memory/price verified; efficiency terms calibrated; FLOPs assumed
+sources:
+  - "https://www.apple.com/mac-studio/specs/"
+  - "https://huggingface.co/botdevhq/DeepSeek-V4.1-Flash-1214-MLX-256GB"
+  - "https://huggingface.co/botdevhq/twig-DeepSeek-V4.1-Flash"
+notes: Initial target platform. Not owned; final validation will use rented or borrowed hardware.

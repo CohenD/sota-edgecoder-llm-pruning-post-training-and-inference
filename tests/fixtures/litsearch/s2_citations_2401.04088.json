@@ -1,0 +1,45 @@
+{
+ "offset": 0,
+ "next": 3,
+ "data": [
+  {
+   "citingPaper": {
+    "paperId": "1cff8b9b36ba418d4c171a71dbb5c4b2630670e6",
+    "externalIds": {
+     "ArXiv": "2612.20456",
+     "CorpusId": 297702320
+    },
+    "title": "AttestMoE: Adaptive and Efficient Attestation Framework for Mixture-of-Experts LLMs",
+    "venue": "",
+    "year": 2026,
+    "citationCount": 0
+   }
+  },
+  {
+   "citingPaper": {
+    "paperId": "1bdfd255bac48a18629a2f21e619aecd52e04302",
+    "externalIds": {
+     "ArXiv": "2612.19716",
+     "CorpusId": 297699965
+    },
+    "title": "FlexVAD: Flexible Video Anomaly Detection with a Mixture of Anomaly Experts",
+    "venue": "",
+    "year": 2026,
+    "citationCount": 0
+   }
+  },
+  {
+   "citingPaper": {
+    "paperId": "704f3e5c6ef6172afb4677a7571580c2231b84cf",
+    "externalIds": {
+     "ArXiv": "2612.19758",
+     "CorpusId": 297700419
+    },
+    "title": "LightWeave: A Unified Physics-to-Workload Infrastructure for Photonics-Empowered AI Systems at Scale",
+    "venue": "",
+    "year": 2026,
+    "citationCount": 0
+   }
+  }
+ ]
+}

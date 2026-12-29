@@ -1,0 +1,17 @@
+{
+ "id": "https://openalex.org/W4381586827",
+ "display_name": "A Simple and Effective Pruning Approach for Large Language Models",
+ "publication_year": 2024,
+ "ids": {
+  "openalex": "https://openalex.org/W4381586827",
+  "doi": "https://doi.org/10.48550/arxiv.2306.11695",
+  "arxiv": "https://arxiv.org/abs/2306.11695"
+ },
+ "doi": "https://doi.org/10.48550/arxiv.2306.11695",
+ "cited_by_count": 1673,
+ "referenced_works": [
+  "https://openalex.org/W1845051632",
+  "https://openalex.org/W2108598243",
+  "https://openalex.org/W2119144962"
+ ]
+}

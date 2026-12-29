@@ -1,0 +1,17 @@
+# Apple Mac Studio, M3 Ultra (2025). Bandwidth/memory from Apple specs; efficiency/overhead are
+# modelling assumptions to be calibrated against measured runs.
+name: Mac Studio M3 Ultra 512GB
+memory_gb: 512
+usable_memory_gb: 480          # after raising iogpu.wired_limit_mb; assumption
+mem_bw_gbps: 819
+bw_efficiency: 0.65            # assumption: achievable fraction for MoE decode in MLX/llama.cpp
+peak_tflops_fp16: 28.0         # assumption (80-core GPU); calibrate
+compute_efficiency: 0.5
+ssd_read_gbps: 6.0             # assumption for internal SSD
+ssd_random_iops: 300000        # assumption (4 KiB, high queue depth)
+ssd_latency_us: 90             # assumption
+step_overhead_ms: 3.0          # assumption: per-forward dispatch/sync overhead; calibrate
+price_usd: 9499
+verified: false
+sources: ["https://www.apple.com/mac-studio/specs/"]
+notes: Reference platform; most public Apple-Silicon DeepSeek benchmarks before late 2026 used M3 Ultra.

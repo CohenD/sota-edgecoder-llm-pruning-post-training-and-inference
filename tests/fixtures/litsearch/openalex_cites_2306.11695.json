@@ -1,0 +1,43 @@
+{
+ "meta": {
+  "count": 1595
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W4411403346",
+   "display_name": "A Comprehensive Overview of Large Language Models",
+   "publication_year": 2025,
+   "ids": {
+    "openalex": "https://openalex.org/W4411403346",
+    "doi": "https://doi.org/10.1145/3744746",
+    "arxiv": "https://arxiv.org/abs/2307.06435"
+   },
+   "doi": "https://doi.org/10.1145/3744746",
+   "cited_by_count": 3511
+  },
+  {
+   "id": "https://openalex.org/W4399528455",
+   "display_name": "Bias and Fairness in Large Language Models: A Survey",
+   "publication_year": 2024,
+   "ids": {
+    "openalex": "https://openalex.org/W4399528455",
+    "doi": "https://doi.org/10.1162/coli_a_00524",
+    "arxiv": "https://arxiv.org/abs/2309.00770"
+   },
+   "doi": "https://doi.org/10.1162/coli_a_00524",
+   "cited_by_count": 2360
+  },
+  {
+   "id": "https://openalex.org/W7133224090",
+   "display_name": "H2O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models",
+   "publication_year": 2023,
+   "ids": {
+    "openalex": "https://openalex.org/W7133224090",
+    "doi": "https://doi.org/10.52202/075280-1506",
+    "arxiv": "https://arxiv.org/abs/2306.14048"
+   },
+   "doi": "https://doi.org/10.52202/075280-1506",
+   "cited_by_count": 2185
+  }
+ ]
+}

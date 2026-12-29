@@ -1,0 +1,15 @@
+name: MacBook Pro M2 Max 32GB
+memory_gb: 32
+usable_memory_gb: 24           # default GPU wired limit ~75%; assumption
+mem_bw_gbps: 400
+bw_efficiency: 0.65
+peak_tflops_fp16: 13.6
+compute_efficiency: 0.5
+ssd_read_gbps: 5.0
+ssd_random_iops: 250000
+ssd_latency_us: 90
+step_overhead_ms: 3.0
+price_usd: null
+verified: false
+sources: ["https://support.apple.com/kb/SP890"]
+notes: The user's available laptop; a democratization-tier target, not a flagship host.

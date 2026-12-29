@@ -1,0 +1,15 @@
+name: NVIDIA H100 SXM 80GB
+memory_gb: 80
+usable_memory_gb: 76
+mem_bw_gbps: 3350
+bw_efficiency: 0.75
+peak_tflops_fp16: 989
+compute_efficiency: 0.45
+ssd_read_gbps: 7.0
+ssd_random_iops: 1000000
+ssd_latency_us: 60
+step_overhead_ms: 0.5
+price_usd: null
+verified: false
+sources: ["https://www.nvidia.com/en-us/data-center/h100/"]
+notes: Cloud research GPU; used for proxy experiments, not a deployment target.

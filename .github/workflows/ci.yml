@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Public/private separation
+        run: |
+          if git ls-files -- private | grep -q .; then
+            echo "private/ content is tracked in the public repository"; exit 1
+          fi
+          if git ls-files | grep -Ei '\.(safetensors|gguf|pt|pth|ckpt|npz|npy|parquet|arrow|onnx)$'; then
+            echo "large artifacts are tracked"; exit 1
+          fi
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install (CPU torch)
+        run: |
+          uv venv
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install -e ".[ml,dev]"
+      - name: Lint
+        run: .venv/bin/ruff check .
+      - name: Unit tests (no network)
+        run: .venv/bin/python -m pytest -q -m "not network and not slow"

@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "huggingface": {
+      "type": "http",
+      "url": "https://huggingface.co/mcp"
+    },
+    "arxiv": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--exclude-newer",
+        "2026-12-15",
+        "--from",
+        "arxiv-mcp-server==0.8.2",
+        "arxiv-mcp-server",
+        "--storage-path",
+        "${HOME}/.cache/arxiv-mcp-server"
+      ]
+    },
+    "deepwiki": {
+      "type": "http",
+      "url": "https://mcp.deepwiki.com/mcp"
+    }
+  }
+}

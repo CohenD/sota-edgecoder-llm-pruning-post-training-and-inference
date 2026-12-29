@@ -1,0 +1,56 @@
+# E001c: rerun of E001 stage C with keep-sets that always retain experts routed at the window's
+# first position (attention-sink token) in >=25% of calibration windows, within the same expert budget. Same model, data and split.
+# Run: python scripts/run_e001.py <this> --stages AC   (stage B runs native only, for the reference)
+experiment_id: E001c
+model:
+  repo: ai-sage/GigaChat3.1-10B-A1.8B-bf16
+  revision: 189fff27a1dee68473960c3d5bca53e0e07a3191
+  local_dir: /home/user/hf_models/gigachat31-10b-a1.8b
+  dtype: bfloat16
+seed: 0
+seq_len: 512
+chunk_size: 8
+ref_topk: 64
+domains:
+  agentic_swe:
+    calib: 16
+    eval: 16
+  code_python:
+    calib: 16
+    eval: 16
+  prose_wiki:
+    calib: 16
+    eval: 16
+  medical:
+    calib: 16
+    eval: 16
+  legal:
+    calib: 16
+    eval: 16
+policies:
+  native:
+    policy: native
+pruning:
+  criterion: mass
+  keep_fractions:
+  - 0.75
+  - 0.5
+  calib_sources:
+    agentic:
+    - agentic_swe
+    code:
+    - code_python
+    general:
+    - prose_wiki
+    - medical
+    - legal
+  protect_first_token: 0.25   # min fraction of calib windows routing the expert at position 0
+union_ns:
+- 1
+- 2
+- 3
+- 4
+- 6
+- 8
+- 16
+- 32

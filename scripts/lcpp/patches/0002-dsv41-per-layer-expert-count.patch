@@ -1,0 +1,75 @@
+diff --git a/conversion/deepseek41.py b/conversion/deepseek41.py
+index 9a03b99..523a6f8 100644
+--- a/conversion/deepseek41.py
++++ b/conversion/deepseek41.py
+@@ -211,8 +211,13 @@ class DeepseekV41Model(DeepseekV4Model):
+             return self.dir_model / json.load(f)["weight_map"][name]
+ 
+     def _write_mxfp4_experts(self, bid: int, proj: str, key: gguf.MODEL_TENSOR, n_expert: int | None = None) -> None:
+-        n_expert = self.hparams["n_routed_experts"] if n_expert is None else n_expert
++        if n_expert is None:
++            # physically pruned checkpoints: the routed-expert count may differ per layer (the router rows say so)
++            per_layer = self.hparams.get("n_routed_experts_per_layer")
++            n_expert = per_layer[bid] if per_layer is not None else self.hparams["n_routed_experts"]
+         names = [f"layers.{bid}.ffn.experts.{e}.{proj}" for e in range(n_expert)]
++        if f"layers.{bid}.ffn.experts.{n_expert}.{proj}.weight" in self.model_tensors:
++            raise ValueError(f"layers.{bid}: more than {n_expert} routed experts in the checkpoint")
+         pairs = [(self.model_tensors.pop(n + ".weight"), self.model_tensors.pop(n + ".scale")) for n in names]
+         rows, packed_cols = pairs[0][0]().shape
+ 
+@@ -389,8 +394,9 @@ class DeepseekV41DSparkModel(DeepseekV41Model):
+     def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
+         # no Engram tables in the draft
+         if not self._dsv4_mxfp4_generated:
+-            n_expert = self.hparams["dspark_n_routed_experts"]
++            per_stage = self.hparams.get("dspark_n_routed_experts_per_layer")
+             for bid in range(self._n_main, self._n_main + self._n_stage):
++                n_expert = per_stage[bid - self._n_main] if per_stage is not None else self.hparams["dspark_n_routed_experts"]
+                 self._write_mxfp4_experts(bid, "w1", gguf.MODEL_TENSOR.FFN_GATE_EXP, n_expert)
+                 self._write_mxfp4_experts(bid, "w2", gguf.MODEL_TENSOR.FFN_DOWN_EXP, n_expert)
+                 self._write_mxfp4_experts(bid, "w3", gguf.MODEL_TENSOR.FFN_UP_EXP, n_expert)
+diff --git a/src/models/deepseek41.cpp b/src/models/deepseek41.cpp
+index 8011859..b97ecbf 100644
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -202,16 +202,25 @@ void llama_model_deepseek41::load_arch_tensors(llama_model_loader & ml) {
+             layer.engram_gate = create_tensor(tn(LLM_TENSOR_ENGRAM_GATE, "weight", i), {n_embd, hc_mult}, 0);
+         }
+ 
+-        layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,    "weight", i), {n_embd, n_expert}, 0);
++        // physically pruned checkpoints may keep a different number of routed experts per layer: take it from the
++        // router shape (as nemotron-h does); expert_count is then the maximum over the layers
++        const auto * router_meta = ml.get_tensor_meta(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i).str().c_str());
++        const int64_t n_expert_i = router_meta ? router_meta->ne[1] : n_expert;
++        if (n_expert_i < (int64_t) hparams.n_expert_used(i) || n_expert_i > n_expert) {
++            throw std::runtime_error(format("DeepSeek-V4.1 layer %d: %" PRId64 " routed experts, need %u..%" PRId64,
++                                            i, n_expert_i, hparams.n_expert_used(i), n_expert));
++        }
++
++        layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,    "weight", i), {n_embd, n_expert_i}, 0);
+         // the reference computes the router in F32: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py#L813
+         prec_policy.set_acc(layer.ffn_gate_inp, GGML_PREC_F32);
+-        layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias",   i), {n_expert}, 0);
+-        layer.ffn_exp_probs_b_vl = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B_VL, "bias", i), {n_expert}, TENSOR_NOT_REQUIRED);
++        layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias",   i), {n_expert_i}, 0);
++        layer.ffn_exp_probs_b_vl = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B_VL, "bias", i), {n_expert_i}, TENSOR_NOT_REQUIRED);
+         layer.ffn_norm        = create_tensor(tn(LLM_TENSOR_FFN_NORM,        "weight", i), {n_embd}, 0);
+ 
+-        layer.ffn_gate_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {n_embd,   n_ff_exp, n_expert}, 0);
+-        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp, n_embd,   n_expert}, 0);
+-        layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,   "weight", i), {n_embd,   n_ff_exp, n_expert}, 0);
++        layer.ffn_gate_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {n_embd,   n_ff_exp, n_expert_i}, 0);
++        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp, n_embd,   n_expert_i}, 0);
++        layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,   "weight", i), {n_embd,   n_ff_exp, n_expert_i}, 0);
+ 
+         layer.ffn_gate_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd, n_ff_exp * n_expert_shared}, 0);
+         layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {n_ff_exp * n_expert_shared, n_embd}, 0);
+@@ -1203,7 +1212,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
+                 layer.ffn_gate_exps,
+                 layer.ffn_down_exps,
+                 exp_probs_b,
+-                n_expert, hparams.n_expert_used(),
++                layer.ffn_gate_inp->ne[1], hparams.n_expert_used(),
+                 LLM_FFN_SILU, hparams.expert_weights_norm && hparams.n_expert_used() > 1,
+                 hparams.expert_weights_scale,
+                 (llama_expert_gating_func_type) hparams.expert_gating_func,

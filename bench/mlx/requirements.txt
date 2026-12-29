@@ -1,0 +1,2 @@
+# Version the benchmark was written against (latest MLX release as of 2026-12). Not yet run on hardware.
+mlx==0.32.5

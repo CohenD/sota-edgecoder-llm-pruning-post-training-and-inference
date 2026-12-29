@@ -1,0 +1,94 @@
+# DeepSeek-V4.1-Flash-1214 feasibility spec.
+# Every number below is derived from the pinned checkpoint's config.json and safetensors headers
+# (fetched via HTTP range requests; no weights downloaded). Reproduce with:
+#   python -m edgecoder.arch.inventory deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+#       --revision 1589ebaad349c28fa53ee02584ff0b48c1728522 --out artifacts/dsv41_1214_inventory.json
+# Effective bits include block-scale overhead (MXFP4 experts: 4 + 8/32 = 4.25; FP8 32x32 blocks: ~8.008).
+name: DeepSeek-V4.1-Flash-1214
+repo: deepseek-ai/DeepSeek-V4.1-Flash-1214
+revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+n_layers: 40
+n_routed: 384
+top_k: 6
+n_shared: 1
+expert_params: 35389440        # 3 x 5120 x 2304 (w1, w2, w3), SwiGLU
+expert_native_bits: 4.25       # MXFP4 (e2m1 packed as I8 pairs) + E8M0 scale per 32 -> 18,800,640 B/expert
+components:
+  - {name: attn_core,       params: 5064696320, native_bits: 8.008}   # q/kv low-rank + grouped o-proj, 40 layers, FP8
+  - {name: attn_indexer,    params: 43516416,   native_bits: 8.297}   # 8 index-source layers
+  - {name: attn_compressor, params: 18352128,   native_bits: 16.0}    # 4 KV-source layers
+  - {name: shared_experts,  params: 1415577600, native_bits: 8.008}   # 1 shared expert x 40 layers, FP8
+  - {name: router,          params: 78673920,   native_bits: 16.006}  # 384 x 5120 bf16 + fp32 biases
+  - {name: hyperconn,       params: 39323760,   native_bits: 32.0}    # hc_mult=4 mixing fns, fp32
+  - {name: engram_proj,     params: 314654720,  native_bits: 8.010}   # wkv 25600x6144 x 2 engram layers
+  - {name: lm_head,         params: 661913600,  native_bits: 16.0}    # bf16, read every step
+  - {name: embed,           params: 661913600,  native_bits: 16.0, per_token_read: 0.0}  # one row per token
+  - {name: norms,           params: 414720,     native_bits: 16.0}
+  - {name: vision,          params: 485268480,  native_bits: 16.0, per_token_read: 0.0, droppable: true}
+attention:
+  n_attn_layers: 40
+  n_heads: 64
+  head_dim: 512                 # single shared KV latent (num_key_value_heads = 1)
+  window: 128                   # sliding window on every layer
+  topk_compressed: 512          # index_topk compressed positions per query
+  kv_latent_dim: 512
+  index_heads: 32
+  index_dim: 128
+  kv_source_ratios: [2, 2, 2, 1]        # layers 2, 8, 14 (2:1) and 20 (1:1) produce KV; others reuse it
+  index_owner_ratios: [2, 2, 2, 1]      # index keys owned by the same 4 source layers
+  index_scorers:                        # (ratio, max positions scored per decode token)
+    - [2, null]        # layer 2
+    - [2, null]        # layer 8
+    - [2, null]        # layer 14
+    - [1, null]        # layer 20: candidate source, scores everything
+    - [1, 16384]       # layers 24/28/32/36 score only 2048 candidate blocks x 8 (needs an optimized kernel)
+    - [1, 16384]
+    - [1, 16384]
+    - [1, 16384]
+  n_window_caches: 43           # 40 backbone + 3 DSpark layers
+  kv_bits_native: 4.5           # compressed KV: fp4 + e4m3 scale per 16
+  index_bits_native: 4.25       # index keys: fp4 + e8m0 scale per 32
+  window_bits_native: 8.0       # window KV: fp8
+engram:
+  layers: 2                     # layers 1 and 14
+  rows_per_layer: 384011425     # mean of [384006168, 384016682]
+  row_bytes: 264                # 256 x fp8 + 8 x e8m0 scales
+  lookups_per_token_per_layer: 24   # (max_ngram 4 - 1) n-gram sizes x 8 heads
+  proj_params: 157286400
+draft:                          # DSpark: 3 stages under mtp.*, drafts a block of 5 tokens in one pass
+  block_size: 5
+  n_layers: 3
+  n_routed: 128
+  top_k: 3
+  expert_params: 35389440
+  expert_native_bits: 4.25
+  dense_params_per_layer: 163600000   # attention + shared expert + gate + hc per stage
+  dense_native_bits: 8.12
+  extra_params: 144830000             # main_proj (fp8) + markov head (bf16)
+  extra_native_bits: 11.66
+  reuses_lm_head: true
+notes: >
+  Engram tables (188.8 GiB) are ~40% of the checkpoint. KV cache is ~0.9 KB/token at native
+  storage because only 4 of 40 layers produce long-range KV (cross-layer sharing) and it is FP4.
+precision_profiles:
+  - name: native
+    description: As released (MXFP4 experts, FP8 dense, BF16 head/embeddings).
+  - name: native_experts_q8_dense
+    description: MXFP4 experts kept bit-exact; FP8/BF16 dense re-encoded as 8-bit affine (g64, ~8.5 b).
+    component_bits: {attn_core: 8.5, attn_indexer: 8.5, shared_experts: 8.5, engram_proj: 8.5, lm_head: 8.5}
+  - name: native_experts_q4_dense
+    description: MXFP4 experts bit-exact; dense 4-bit affine (g64, ~4.5 b); head 8-bit.
+    component_bits: {attn_core: 4.5, attn_indexer: 4.5, shared_experts: 4.5, engram_proj: 4.5, lm_head: 8.5}
+    draft_dense_bits: 4.5
+  - name: mixed_3bit_experts
+    description: Mixed 2/3/4-bit experts averaging ~3.0 b (community-style fully-resident build); dense 4.5 b.
+    expert_bits: 3.0
+    component_bits: {attn_core: 4.5, attn_indexer: 4.5, shared_experts: 4.5, engram_proj: 4.5, lm_head: 6.5}
+    draft_expert_bits: 3.0
+    draft_dense_bits: 4.5
+  - name: aggressive_2bit_experts
+    description: ~2.1-2.5 b experts (IQ2-class) with 4.5 b dense; expected to be quality-limited.
+    expert_bits: 2.3
+    component_bits: {attn_core: 4.5, attn_indexer: 4.5, shared_experts: 4.5, engram_proj: 4.5, lm_head: 6.5}
+    draft_expert_bits: 2.3
+    draft_dense_bits: 4.5

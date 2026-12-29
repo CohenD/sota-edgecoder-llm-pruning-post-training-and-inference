@@ -1,0 +1,42 @@
+diff --git a/ggml/src/ggml-metal/kernels/argsort.metal b/ggml/src/ggml-metal/kernels/argsort.metal
+index 6c6fcb5..f8fa85b 100644
+--- a/ggml/src/ggml-metal/kernels/argsort.metal
++++ b/ggml/src/ggml-metal/kernels/argsort.metal
+@@ -8,6 +8,17 @@ constant bool FC_topk_moe_pbias     [[function_constant(FC_TOPK_MOE + 4)]];
+ 
+ constant int  FC_moe_reduce_n_expert_used [[function_constant(FC_MOE_REDUCE + 0)]];
+ 
++// total order (value, then lower index first) so that exact ties do not depend on the row length
++template<ggml_sort_order order>
++static inline bool argsort_before(device const float * row, int32_t a, int32_t b) {
++    const float va = row[a];
++    const float vb = row[b];
++    if (va == vb) {
++        return a < b;
++    }
++    return order == GGML_SORT_ORDER_ASC ? va < vb : va > vb;
++}
++
+ // bitonic sort implementation following the CUDA kernels as reference
+ typedef void (argsort_t)(
+         constant   ggml_metal_kargs_argsort & args,
+@@ -49,17 +60,13 @@ kernel void kernel_argsort_f32_i32(
+             if (ixj > col) {
+                 if ((col & k) == 0) {
+                     if (shmem_i32[col] >= args.ne00 ||
+-                       (shmem_i32[ixj] <  args.ne00 && (order == GGML_SORT_ORDER_ASC ?
+-                            src0_row[shmem_i32[col]] > src0_row[shmem_i32[ixj]] :
+-                            src0_row[shmem_i32[col]] < src0_row[shmem_i32[ixj]]))
++                       (shmem_i32[ixj] <  args.ne00 && argsort_before<order>(src0_row, shmem_i32[ixj], shmem_i32[col]))
+                     ) {
+                         SWAP(shmem_i32[col], shmem_i32[ixj]);
+                     }
+                 } else {
+                     if (shmem_i32[ixj] >= args.ne00 ||
+-                       (shmem_i32[col] <  args.ne00 && (order == GGML_SORT_ORDER_ASC ?
+-                            src0_row[shmem_i32[col]] < src0_row[shmem_i32[ixj]] :
+-                            src0_row[shmem_i32[col]] > src0_row[shmem_i32[ixj]]))
++                       (shmem_i32[col] <  args.ne00 && argsort_before<order>(src0_row, shmem_i32[col], shmem_i32[ixj]))
+                     ) {
+                         SWAP(shmem_i32[col], shmem_i32[ixj]);
+                     }

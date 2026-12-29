@@ -1,0 +1,23 @@
+# E002: teacher-forced MTP draft acceptance under active-expert reduction and pruning (CPU proxy).
+# Protocol: experiments/E002-mtp-acceptance/README.md
+experiment_id: E002
+model:
+  repo: ai-sage/GigaChat3.1-10B-A1.8B-bf16
+  revision: 189fff27a1dee68473960c3d5bca53e0e07a3191
+  local_dir: /home/user/hf_models/gigachat31-10b-a1.8b
+seed: 0
+seq_len: 512
+chunk_size: 8
+mtp_hidden: prenorm          # confirmed or overturned by the native pre/post-norm check in the same run
+domains: {agentic_swe: 8, code_python: 8, prose_wiki: 8}     # eval-split windows (same hash split as E001)
+e001_calib_stats: runs/E001/20261216T025341/calib_stats.pt   # keep-set variants are skipped if missing
+variants:
+  native:          {policy: native}
+  k3:              {policy: fixed_k, params: {k: 3}}
+  k2:              {policy: fixed_k, params: {k: 2}}
+  k2_drop:         {policy: fixed_k, params: {k: 2, renorm: false}}
+  k2_draft_k2:     {policy: fixed_k, params: {k: 2}, draft_policy: fixed_k, draft_params: {k: 2}}
+  topp_0.8:        {policy: top_p, params: {p: 0.8}}
+  native_draft_k2: {policy: native, draft_policy: fixed_k, draft_params: {k: 2}}
+  agentic_keep0.75: {policy: native, keep: {source: [agentic_swe], frac: 0.75}}
+  agentic_keep0.5:  {policy: native, keep: {source: [agentic_swe], frac: 0.5}}
